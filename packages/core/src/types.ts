@@ -1,6 +1,7 @@
 /**
  * Shared types: the contract between the frontend (Omm) and the
  * crypto/blockchain side (Emir, Batuhan). Change these together, on purpose.
+ * All times are Unix seconds, like block.timestamp.
  */
 import type { Address, Hex } from "viem";
 
@@ -36,6 +37,7 @@ export interface JobPolicyView {
   title: string;
   allowedClaims: ClaimKey[];
   policyHash: Hex;
+  lockedAt: number;
 }
 
 /** Signed by the recruiter, single use. */
@@ -50,8 +52,8 @@ export interface VerificationRequest {
 }
 
 export type RecruiterCheckResult =
-  | { status: "verified"; companyName: string; jobTitle: string }
-  | { status: "unverified"; reason: "unknown_company" | "not_authorized" | "expired" | "bad_signature" };
+  | { status: "verified"; companyName: string; policy: JobPolicyView }
+  | { status: "unverified"; reason: "unknown_job" | "unknown_company" | "not_authorized" | "expired" | "bad_signature" };
 
 export type FirewallDecision =
   | { decision: "allowed"; claims: ClaimKey[] }

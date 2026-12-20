@@ -8,7 +8,7 @@ import {
   verifyDisclosureProof,
   type Credential,
   type DisclosureProof,
-  type ProofChainReader,
+  type ChainReader,
   type VerificationRequest,
 } from "../index";
 
@@ -22,8 +22,8 @@ const request: VerificationRequest = {
   expiresAt: 0,
   signature: "0x",
 };
-const chain: ProofChainReader = {
-  getIssuerStatus: async (address) => ({ registered: address === university.address, kind: "university" }),
+const chain: Pick<ChainReader, "getIssuerStatus" | "isRevoked"> = {
+  getIssuerStatus: async (address) => ({ registered: address === university.address, kind: "university", name: "YTU" }),
   isRevoked: async () => false,
 };
 
@@ -91,7 +91,7 @@ describe("credential", () => {
       reason: "bad_issuer",
     });
     expect(
-      await check(proof, { ...chain, getIssuerStatus: async () => ({ registered: true, kind: "company" }) }),
+      await check(proof, { ...chain, getIssuerStatus: async () => ({ registered: true, kind: "company", name: "Nova" }) }),
     ).toEqual({ valid: false, reason: "bad_issuer" });
     expect(await check(proof, { ...chain, isRevoked: async () => true })).toEqual({ valid: false, reason: "revoked" });
   });

@@ -1,8 +1,10 @@
 // Owner: Batuhan. Credential issuing and selective disclosure (Merkle + EIP-712).
 import { StandardMerkleTree } from "@openzeppelin/merkle-tree";
-import { toHex, verifyTypedData, type Address, type Hex } from "viem";
+import { verifyTypedData, type Address, type Hex } from "viem";
+import type { ChainReader } from "./chain";
 import { CLAIM_KEYS } from "./claims";
 import { EIP712_DOMAIN } from "./contracts";
+import { nowSeconds, randomBytes32 } from "./util";
 import type { ClaimKey, Credential, DisclosureProof, ProofCheckResult, VerificationRequest } from "./types";
 
 const LEAF_ENCODING = ["string", "bool", "bytes32"];
@@ -31,14 +33,6 @@ export interface CredentialSigner {
   signTypedData(data: ReturnType<typeof credentialTypedData>): Promise<Hex>;
 }
 
-/** Onchain reads needed to check a proof. Implemented in chain.ts. */
-export interface ProofChainReader {
-  getIssuerStatus(address: Address): Promise<{ registered: boolean; kind?: "university" | "company" }>;
-  isRevoked(statusId: Hex, issuer: Address): Promise<boolean>;
-}
-
-const randomBytes32 = () => toHex(crypto.getRandomValues(new Uint8Array(32)));
-
 export async function issueCredential(input: {
   claims: Record<ClaimKey, boolean>;
   signer: CredentialSigner;
@@ -51,7 +45,7 @@ export async function issueCredential(input: {
     merkleRoot: StandardMerkleTree.of(claims.map(toLeaf), LEAF_ENCODING).root as Hex,
   };
   const signature = await input.signer.signTypedData(credentialTypedData(signed));
-  return { ...signed, claims, signature, issuedAt: Date.now() };
+  return { ...signed, claims, signature, issuedAt: nowSeconds() };
 }
 
 /** Throws if the credential cannot prove one of the claims. */
@@ -82,7 +76,7 @@ export function createDisclosureProof(
 export async function verifyDisclosureProof(
   proof: DisclosureProof,
   request: VerificationRequest,
-  chain: ProofChainReader,
+  chain: Pick<ChainReader, "getIssuerStatus" | "isRevoked">,
 ): Promise<ProofCheckResult> {
   // shortcut: the student does not sign the nonce, so a leaked proof can be re-bound to another
   // request. Add a holder key signature when that leaves "out of scope".

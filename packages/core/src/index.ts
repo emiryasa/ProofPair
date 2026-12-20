@@ -5,3 +5,5 @@ export * from "./request";
 export * from "./firewall";
 export * from "./history";
 export * from "./contracts";
+export * from "./chain";
+export * from "./abi";

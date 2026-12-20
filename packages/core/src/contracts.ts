@@ -1,4 +1,4 @@
-// Owner: Emir. Deployed contract addresses on Base Sepolia (chain id 84532).
+// Owner: Batuhan. Deployed contract addresses on Base Sepolia (chain id 84532).
 // Fill in after `forge script script/Deploy.s.sol --broadcast`.
 import type { Address } from "viem";
 
