@@ -23,3 +23,6 @@ contracts/broadcast/**/dry-run/
 *.log
 coverage/
 .vercel/
+
+# graphify knowledge graph output
+graphify-out/
