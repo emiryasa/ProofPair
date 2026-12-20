@@ -9,7 +9,7 @@
     "dev": "pnpm --filter web dev",
     "build": "pnpm --filter web build",
     "lint": "pnpm --filter web lint",
-    "test": "pnpm --filter @proofpair/core test && pnpm contracts:test",
+    "test": "pnpm --filter @proofpair/core test && pnpm --filter web test && pnpm contracts:test",
     "typecheck": "pnpm -r typecheck",
     "contracts:build": "cd contracts && forge build",
     "contracts:test": "cd contracts && forge test -vv"

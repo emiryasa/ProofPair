@@ -8,9 +8,10 @@ Next.js 15 (App Router) + TypeScript + Tailwind CSS. Owner: Omm.
 | `/university` | Issue and revoke credentials |
 | `/company` | Job Policy Lock, recruiter authorization, requests, received proofs |
 | `/student` | Recruiter Check, Privacy Firewall, consent, Privacy History (mobile first) |
+| `/student/import/[id]`, `/student/request/[id]` | The pages that QR codes open |
 | `/api/relay` | Relay for signed requests and proofs |
 
-Build screens with `src/mocks/data.ts` first. During integration, swap mocks for `@proofpair/core`.
+Pages read the chain, sign and use the relay only through `src/lib/api.ts`. Student data lives in `src/lib/student-store.ts`.
 
 ```bash
 pnpm install          # from the repo root
