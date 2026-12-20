@@ -52,7 +52,7 @@ export async function issueCredential(input: {
 export function createDisclosureProof(
   credential: Credential,
   claims: ClaimKey[],
-  request: VerificationRequest,
+  request: Pick<VerificationRequest, "nonce">,
 ): DisclosureProof {
   const tree = StandardMerkleTree.of(credential.claims.map(toLeaf), LEAF_ENCODING);
   return {
@@ -75,7 +75,7 @@ export function createDisclosureProof(
  */
 export async function verifyDisclosureProof(
   proof: DisclosureProof,
-  request: VerificationRequest,
+  request: Pick<VerificationRequest, "nonce">,
   chain: Pick<ChainReader, "getIssuerStatus" | "isRevoked">,
 ): Promise<ProofCheckResult> {
   // shortcut: the student does not sign the nonce, so a leaked proof can be re-bound to another
@@ -97,6 +97,16 @@ export async function verifyDisclosureProof(
   if (revoked) return { valid: false, reason: "revoked" };
 
   return { valid: true, claims: proof.disclosed.filter((d) => d.value === true).map((d) => d.key) };
+}
+
+/** For the student, before saving a credential: the same checks a recruiter would run on all its true claims. */
+export async function verifyCredential(
+  credential: Credential,
+  chain: Pick<ChainReader, "getIssuerStatus" | "isRevoked">,
+): Promise<ProofCheckResult> {
+  const claims = credential.claims.filter((c) => c.value).map((c) => c.key);
+  const request = { nonce: randomBytes32() };
+  return verifyDisclosureProof(createDisclosureProof(credential, claims, request), request, chain);
 }
 
 function merkleProofsOk({ merkleRoot, disclosed }: DisclosureProof): boolean {

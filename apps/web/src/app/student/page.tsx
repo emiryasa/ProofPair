@@ -1,262 +1,140 @@
 
 "use client";
 
-import { useMemo, useState } from "react";
+import { verifyCredential } from "@proofpair/core";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+import { useToast } from "@/components/toast";
+import { chain, parseCredential } from "@/lib/api";
+import { claimLabels, itemLabel } from "@/lib/claims";
+import { formatDate, shorten } from "@/lib/format";
+import { useAction, useRevoked } from "@/lib/hooks";
+import { clearHistory, getCredentials, getHistory, saveCredential } from "@/lib/student-store";
 import "./student.css";
 
 type Tab = "overview" | "credentials" | "requests" | "history";
 
-type Credential = {
-  id: string;
-  title: string;
-  issuer: string;
-  degree: string;
-  issued: string;
-  status: "Active" | "Revoked";
-  reference: string;
-};
-
-type Request = {
-  id: string;
-  company: string;
-  recruiter: string;
-  role: string;
-  date: string;
-  claims: string[];
-  status: "Pending" | "Approved" | "Declined";
-};
-
-const claimOptions = [
-  { key: "degree_cs", label: "Computer Science degree", sensitive: false },
-  { key: "gpa_gte_7", label: "GPA ≥ 7.0", sensitive: false },
-  { key: "gpa_gte_8", label: "GPA ≥ 8.0", sensitive: false },
-  { key: "active_student", label: "Active student", sensitive: false },
-  { key: "grad_year_2025_2026", label: "Graduation year 2025–2026", sensitive: false },
-  { key: "exact_gpa", label: "Exact GPA", sensitive: true },
-  { key: "full_transcript", label: "Full academic transcript", sensitive: true },
-  { key: "date_of_birth", label: "Date of birth", sensitive: true },
-  { key: "home_address", label: "Home address", sensitive: true },
-];
-
-const initialCredentials: Credential[] = [
-  {
-    id: "CRD-2026-001",
-    title: "Bachelor of Technology",
-    issuer: "Centurion University",
-    degree: "Computer Science",
-    issued: "10 Dec 2026",
-    status: "Active",
-    reference: "STU-2026-001",
-  },
-  {
-    id: "CRD-2026-002",
-    title: "Academic Eligibility",
-    issuer: "Centurion University",
-    degree: "GPA Eligibility",
-    issued: "12 Dec 2026",
-    status: "Active",
-    reference: "STU-2026-001",
-  },
-  {
-    id: "CRD-2026-003",
-    title: "Previous Academic Record",
-    issuer: "Demo University",
-    degree: "Academic Credential",
-    issued: "01 Nov 2026",
-    status: "Revoked",
-    reference: "STU-2026-001",
-  },
-];
-
-const initialRequests: Request[] = [
-  {
-    id: "REQ-2026-001",
-    company: "Nova Technologies",
-    recruiter: "Recruiter A",
-    role: "Junior Frontend Developer",
-    date: "18 Dec 2026",
-    claims: ["degree_cs", "gpa_gte_7", "active_student"],
-    status: "Pending",
-  },
-  {
-    id: "REQ-2026-002",
-    company: "DataSphere",
-    recruiter: "Recruiter B",
-    role: "Data Analyst Intern",
-    date: "17 Dec 2026",
-    claims: ["degree_cs", "gpa_gte_8", "full_transcript"],
-    status: "Pending",
-  },
-  {
-    id: "REQ-2026-003",
-    company: "TechNova",
-    recruiter: "Recruiter C",
-    role: "Software Engineering Intern",
-    date: "15 Dec 2026",
-    claims: ["degree_cs", "grad_year_2025_2026"],
-    status: "Approved",
-  },
-];
-
-const initialHistory: Request[] = [
-  {
-    id: "REQ-2026-004",
-    company: "CloudWorks",
-    recruiter: "Recruiter D",
-    role: "Cloud Engineering Intern",
-    date: "12 Dec 2026",
-    claims: ["degree_cs", "active_student"],
-    status: "Approved",
-  },
-  {
-    id: "REQ-2026-005",
-    company: "Unknown Recruiter",
-    recruiter: "Unverified",
-    role: "Software Developer",
-    date: "10 Dec 2026",
-    claims: ["degree_cs", "exact_gpa", "home_address"],
-    status: "Declined",
-  },
-];
-
 export default function StudentPage() {
   const [activeTab, setActiveTab] = useState<Tab>("overview");
-
-  const [credentials] = useState<Credential[]>(initialCredentials);
-  const [requests, setRequests] = useState<Request[]>(initialRequests);
-  const [history, setHistory] = useState<Request[]>(initialHistory);
-
-  const [selectedRequest, setSelectedRequest] = useState<Request | null>(null);
-  const [consentRequest, setConsentRequest] = useState<Request | null>(null);
-  const [decision, setDecision] = useState<"Approved" | "Declined">("Approved");
-
   const [search, setSearch] = useState("");
-  const [showSensitive, setShowSensitive] = useState(false);
-  const [showAllClaims, setShowAllClaims] = useState(false);
-  const [toast, setToast] = useState("");
+  const [link, setLink] = useState("");
+  const [confirmClear, setConfirmClear] = useState(false);
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const { busy, error, setError, run } = useAction();
+  const { toast, notify } = useToast();
 
-  const activeCredentials = credentials.filter(
-    (credential) => credential.status === "Active"
-  ).length;
+  const credentialsQuery = useQuery({
+    queryKey: ["student", "credentials"],
+    queryFn: async () => {
+      const saved = await getCredentials();
+      // The university's name comes from the registry, so it is missing while offline.
+      const issuers = await Promise.all(saved.map((c) => chain().getIssuerStatus(c.issuer).catch(() => null)));
+      return saved.map((c, i) => {
+        const issuer = issuers[i];
+        return { ...c, issuerName: issuer?.registered ? issuer.name : shorten(c.issuer) };
+      });
+    },
+  });
+  const credentials = credentialsQuery.data ?? [];
+  const { data: history = [] } = useQuery({ queryKey: ["student", "history"], queryFn: getHistory });
+  const revoked = useRevoked(credentials);
+  const statusOf = (credential: (typeof credentials)[number]) =>
+    revoked.isError ? "Unknown" : !revoked.data ? "Checking…" : revoked.data.has(credential.statusId) ? "Revoked" : "Active";
 
-  const pendingRequests = requests.filter(
-    (request) => request.status === "Pending"
-  ).length;
+  const activeCredentials = credentials.filter((c) => statusOf(c) === "Active").length;
+  const shares = history.filter((entry) => entry.claims.length > 0).length;
 
-  const approvedShares = history.filter(
-    (request) => request.status === "Approved"
-  ).length;
+  const matches = (text: string) => text.toLowerCase().includes(search.toLowerCase());
+  const factsOf = (credential: (typeof credentials)[number]) =>
+    credential.claims.filter((c) => c.value).map((c) => c.key);
+  const filteredCredentials = credentials.filter((c) => matches(`${c.issuerName} ${c.statusId}`));
+  const filteredHistory = history.filter((entry) => matches(`${entry.companyName} ${entry.jobTitle}`));
 
-  const getClaim = (key: string) =>
-    claimOptions.find((claim) => claim.key === key);
-
-  const getClaimLabel = (key: string) =>
-    getClaim(key)?.label ?? key;
-
-  const isSensitive = (key: string) =>
-    getClaim(key)?.sensitive ?? true;
-
-  const filteredCredentials = useMemo(
-    () =>
-      credentials.filter((credential) =>
-        `${credential.title} ${credential.issuer} ${credential.id}`
-          .toLowerCase()
-          .includes(search.toLowerCase())
-      ),
-    [credentials, search]
-  );
-
-  const filteredRequests = useMemo(
-    () =>
-      requests.filter((request) =>
-        `${request.id} ${request.company} ${request.role}`
-          .toLowerCase()
-          .includes(search.toLowerCase())
-      ),
-    [requests, search]
-  );
-
-  const filteredHistory = useMemo(
-    () =>
-      history.filter((request) =>
-        `${request.id} ${request.company} ${request.role}`
-          .toLowerCase()
-          .includes(search.toLowerCase())
-      ),
-    [history, search]
-  );
-
-  const notify = (message: string) => {
-    setToast(message);
-    window.setTimeout(() => setToast(""), 3000);
+  const openLink = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    // Only the path is used, so a link to another site can never take the student there.
+    const path = link.match(/\/student\/(?:import|request)\/[0-9a-f]{32}/)?.[0];
+    if (!path) return setError("This is not a ProofPair link.");
+    router.push(path);
   };
 
-  const openConsent = (
-    request: Request,
-    selectedDecision: "Approved" | "Declined"
-  ) => {
-    setDecision(selectedDecision);
-    setConsentRequest(request);
-  };
+  const importFile = (file: File) =>
+    run("Checking…", async () => {
+      let data: unknown;
+      try {
+        data = JSON.parse(await file.text());
+      } catch {
+        throw new Error("This is not a ProofPair credential.");
+      }
+      const credential = parseCredential(data);
+      const check = await verifyCredential(credential, chain());
+      if (!check.valid) throw new Error("This credential is not valid or was revoked.");
+      await saveCredential(credential);
+      await queryClient.invalidateQueries({ queryKey: ["student"] });
+      notify("Credential saved to your wallet.");
+    });
 
-  const submitConsent = () => {
-    if (!consentRequest) return;
-
-    const updated = {
-      ...consentRequest,
-      status: decision,
-    };
-
-    setRequests((previous) =>
-      previous.filter((request) => request.id !== updated.id)
-    );
-
-    setHistory((previous) => [updated, ...previous]);
-
-    setConsentRequest(null);
-    setSelectedRequest(null);
-
-    notify(
-      decision === "Approved"
-        ? "Sharing consent recorded in this demo."
-        : "Verification request declined."
-    );
+  const exportHistory = () => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(history, null, 2)], { type: "application/json" }));
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "proofpair-receipts.json";
+    anchor.click();
+    URL.revokeObjectURL(url);
   };
 
   const statusClass = (status: string) => {
     switch (status) {
       case "Active":
-      case "Approved":
+      case "Shared":
         return "student-status-active";
-      case "Pending":
-        return "student-status-pending";
       case "Declined":
       case "Revoked":
         return "student-status-declined";
       default:
-        return "";
+        return "student-status-pending";
     }
   };
 
-  const requestCount = (request: Request) =>
-    request.claims.length;
+  const openLinkForm = (
+    <form onSubmit={openLink} className="flex flex-col gap-3">
+      <label htmlFor="link" className="text-xs text-neutral-300">
+        Scan the QR code with your phone camera, or paste the link here.
+      </label>
+      <div className="student-search w-full!">
+        <input
+          id="link"
+          placeholder="https://…/student/request/…"
+          value={link}
+          onChange={(e) => setLink(e.target.value)}
+        />
+      </div>
+      <button type="submit" className="student-approve-button">
+        Open link →
+      </button>
+      {error && <p role="alert" className="text-xs text-red-300">{error}</p>}
+    </form>
+  );
 
   return (
     <main className="student-dashboard">
 
       {/* SIDEBAR */}
       <aside className="student-sidebar">
-        <a href="/" className="student-brand">
+        <Link href="/" className="student-brand">
           <span className="student-brand-icon">◇</span>
           ProofPair
-        </a>
+        </Link>
 
         <div className="student-side-label">STUDENT WORKSPACE</div>
 
         {[
           { id: "overview", icon: "◫", label: "Overview" },
           { id: "credentials", icon: "▤", label: "My Credentials" },
-          { id: "requests", icon: "⇄", label: "Verification Requests" },
+          { id: "requests", icon: "⇄", label: "Open a Request" },
           { id: "history", icon: "◷", label: "Sharing History" },
         ].map((item) => (
           <button
@@ -267,16 +145,12 @@ export default function StudentPage() {
             onClick={() => {
               setActiveTab(item.id as Tab);
               setSearch("");
+              setError("");
             }}
           >
             <span>{item.icon}</span>
             {item.label}
 
-            {item.id === "requests" && pendingRequests > 0 && (
-              <span className="student-nav-count">
-                {pendingRequests}
-              </span>
-            )}
           </button>
         ))}
 
@@ -294,10 +168,10 @@ export default function StudentPage() {
           </div>
 
           <div className="student-profile">
-            <div className="student-avatar">OP</div>
+            <div className="student-avatar">S</div>
             <div>
-              <strong>Student Account</strong>
-              <p>University verified · Demo</p>
+              <strong>Student wallet</strong>
+              <p>Stored in this browser</p>
             </div>
             <span className="student-profile-menu">•••</span>
           </div>
@@ -321,7 +195,7 @@ export default function StudentPage() {
             </span>
 
             <div className="student-wallet">
-              <span /> Demo wallet · Connection pending
+              <span /> No crypto wallet needed
             </div>
           </div>
         </header>
@@ -342,7 +216,7 @@ export default function StudentPage() {
             <div className="student-privacy-badge">
               <span />
               Privacy Firewall
-              <strong>Enabled · Demo</strong>
+              <strong>Enabled</strong>
             </div>
           </section>
 
@@ -355,7 +229,7 @@ export default function StudentPage() {
                 <span className="student-stat-icon purple">▤</span>
               </div>
               <strong>{credentials.length}</strong>
-              <p>Stored in your wallet preview</p>
+              <p>Stored in this browser</p>
             </div>
 
             <div className="student-stat-card">
@@ -364,16 +238,16 @@ export default function StudentPage() {
                 <span className="student-stat-icon green">✓</span>
               </div>
               <strong>{activeCredentials}</strong>
-              <p>Currently valid in this preview</p>
+              <p>Not revoked by the university</p>
             </div>
 
             <div className="student-stat-card">
               <div className="student-stat-top">
-                <span>Pending requests</span>
-                <span className="student-stat-icon amber">◷</span>
+                <span>Declined requests</span>
+                <span className="student-stat-icon amber">×</span>
               </div>
-              <strong>{pendingRequests}</strong>
-              <p>Awaiting your consent</p>
+              <strong>{history.length - shares}</strong>
+              <p>Nothing was shared</p>
             </div>
 
             <div className="student-stat-card">
@@ -381,8 +255,8 @@ export default function StudentPage() {
                 <span>Approved shares</span>
                 <span className="student-stat-icon blue">⇄</span>
               </div>
-              <strong>{approvedShares}</strong>
-              <p>Previously approved requests</p>
+              <strong>{shares}</strong>
+              <p>Proofs you sent</p>
             </div>
           </section>
 
@@ -394,7 +268,7 @@ export default function StudentPage() {
               <p>
                 Recruiters can request eligibility proofs, but you decide
                 whether to share them. Your exact GPA, transcripts and personal
-                details remain protected unless explicitly authorized.
+                details are never part of a proof.
               </p>
             </div>
             <span className="student-banner-status">PROTECTED</span>
@@ -409,7 +283,7 @@ export default function StudentPage() {
                   : activeTab === "credentials"
                     ? "My credentials"
                     : activeTab === "requests"
-                      ? "Verification requests"
+                      ? "Open a request"
                       : "Sharing history"}
               </h2>
 
@@ -419,12 +293,12 @@ export default function StudentPage() {
                   : activeTab === "credentials"
                     ? "Academic credentials issued by your university."
                     : activeTab === "requests"
-                      ? "Review recruiter requests before sharing any information."
-                      : "Review your previous consent decisions."}
+                      ? "Every request is checked before you can share anything."
+                      : "What you shared, with whom, and what you declined."}
               </p>
             </div>
 
-            {activeTab !== "overview" && (
+            {(activeTab === "credentials" || activeTab === "history") && (
               <div className="student-search">
                 <span>⌕</span>
                 <input
@@ -455,56 +329,38 @@ export default function StudentPage() {
                 {credentials.slice(0, 3).map((credential) => (
                   <div
                     className="student-mini-credential"
-                    key={credential.id}
+                    key={credential.statusId}
                   >
                     <div className="student-credential-icon">▤</div>
 
                     <div className="student-mini-info">
-                      <strong>{credential.title}</strong>
-                      <p>{credential.issuer}</p>
+                      <strong>{credential.issuerName}</strong>
+                      <p>{factsOf(credential).length} provable facts</p>
                     </div>
 
-                    <span className={`student-status ${statusClass(credential.status)}`}>
-                      {credential.status}
+                    <span className={`student-status ${statusClass(statusOf(credential))}`}>
+                      {statusOf(credential)}
                     </span>
                   </div>
                 ))}
+
+                {credentials.length === 0 && (
+                  <div className="student-empty-small">
+                    {credentialsQuery.isPending
+                      ? "Loading…"
+                      : "No credentials yet. Ask your university for one."}
+                  </div>
+                )}
               </div>
 
               <div className="student-panel">
                 <div className="student-panel-heading">
                   <div>
-                    <h3>Incoming requests</h3>
-                    <p>Recruiters requesting your proofs.</p>
+                    <h3>Open a link</h3>
+                    <p>From your university or a recruiter.</p>
                   </div>
-
-                  <button onClick={() => setActiveTab("requests")}>
-                    View all →
-                  </button>
                 </div>
-
-                {requests.slice(0, 3).map((request) => (
-                  <div className="student-mini-request" key={request.id}>
-                    <div className="student-company-avatar">
-                      {request.company.charAt(0)}
-                    </div>
-
-                    <div className="student-mini-info">
-                      <strong>{request.company}</strong>
-                      <p>{request.role}</p>
-                    </div>
-
-                    <span className="student-status student-status-pending">
-                      Pending
-                    </span>
-                  </div>
-                ))}
-
-                {requests.length === 0 && (
-                  <div className="student-empty-small">
-                    No pending verification requests.
-                  </div>
-                )}
+                {openLinkForm}
               </div>
 
               <div className="student-panel student-firewall-panel">
@@ -557,20 +413,20 @@ export default function StudentPage() {
                 </div>
 
                 {history.slice(0, 3).map((item) => (
-                  <div className="student-activity-item" key={item.id}>
+                  <div className="student-activity-item" key={item.requestId}>
                     <span
                       className={
-                        item.status === "Approved"
+                        item.claims.length > 0
                           ? "student-activity-check"
                           : "student-activity-cross"
                       }
                     >
-                      {item.status === "Approved" ? "✓" : "×"}
+                      {item.claims.length > 0 ? "✓" : "×"}
                     </span>
                     <div>
-                      <strong>{item.company}</strong>
+                      <strong>{item.companyName}</strong>
                       <p>
-                        {item.status} · {item.date}
+                        {item.claims.length > 0 ? "Shared" : "Declined"} · {formatDate(item.at)}
                       </p>
                     </div>
                   </div>
@@ -597,22 +453,35 @@ export default function StudentPage() {
                   </p>
                 </div>
 
-                <span className="student-vault-badge">
-                  ♧ Private vault
-                </span>
+                <label className="student-approve-button flex cursor-pointer items-center focus-within:outline-2">
+                  {busy || "Import .json"}
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    className="sr-only"
+                    disabled={!!busy}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (file) importFile(file);
+                    }}
+                  />
+                </label>
               </div>
+
+              {error && <p role="alert" className="mb-4! text-xs text-red-300">{error}</p>}
 
               <div className="student-credential-grid">
                 {filteredCredentials.map((credential) => (
                   <article
                     className="student-credential-card"
-                    key={credential.id}
+                    key={credential.statusId}
                   >
                     <div className="student-card-top">
                       <div className="student-credential-icon large">▤</div>
 
-                      <span className={`student-status ${statusClass(credential.status)}`}>
-                        {credential.status}
+                      <span className={`student-status ${statusClass(statusOf(credential))}`}>
+                        {statusOf(credential)}
                       </span>
                     </div>
 
@@ -620,36 +489,24 @@ export default function StudentPage() {
                       ACADEMIC CREDENTIAL
                     </div>
 
-                    <h3>{credential.title}</h3>
-                    <p>{credential.issuer}</p>
+                    <h3>{credential.issuerName}</h3>
+                    <p>{claimLabels(factsOf(credential))}</p>
 
                     <div className="student-credential-details">
                       <div>
-                        <span>Degree / Type</span>
-                        <strong>{credential.degree}</strong>
+                        <span>Provable facts</span>
+                        <strong>{factsOf(credential).length}</strong>
                       </div>
                       <div>
                         <span>Issued on</span>
-                        <strong>{credential.issued}</strong>
+                        <strong>{formatDate(credential.issuedAt)}</strong>
                       </div>
                       <div>
-                        <span>Credential ID</span>
-                        <strong>{credential.id}</strong>
+                        <span>Status ID</span>
+                        <strong>{shorten(credential.statusId)}</strong>
                       </div>
                     </div>
 
-                    <div className="student-card-footer">
-                      <span>Reference: {credential.reference}</span>
-                      <button
-                        onClick={() =>
-                          notify(
-                            "Credential details are shown in this demo."
-                          )
-                        }
-                      >
-                        Details →
-                      </button>
-                    </div>
                   </article>
                 ))}
               </div>
@@ -658,7 +515,7 @@ export default function StudentPage() {
                 <div className="student-empty">
                   <span>▤</span>
                   <h3>No credentials found</h3>
-                  <p>Try changing your search.</p>
+                  <p>Ask your university for a credential link or file.</p>
                 </div>
               )}
             </section>
@@ -666,109 +523,7 @@ export default function StudentPage() {
 
           {/* REQUESTS */}
           {activeTab === "requests" && (
-            <section className="student-list-panel">
-              <div className="student-list-heading">
-                <div>
-                  <h3>Incoming verification requests</h3>
-                  <p>
-                    Check the recruiter and requested information before
-                    approving.
-                  </p>
-                </div>
-                <span className="student-request-count">
-                  {pendingRequests} pending
-                </span>
-              </div>
-
-              <div className="student-request-list">
-                {filteredRequests.map((request) => (
-                  <article className="student-request-card" key={request.id}>
-                    <div className="student-request-top">
-                      <div className="student-company-avatar large">
-                        {request.company.charAt(0)}
-                      </div>
-
-                      <div className="student-request-company">
-                        <h3>{request.company}</h3>
-                        <p>{request.recruiter} · Recruiter</p>
-                      </div>
-
-                      <span className="student-status student-status-pending">
-                        {request.status}
-                      </span>
-                    </div>
-
-                    <div className="student-request-meta">
-                      <div>
-                        <span>JOB POSITION</span>
-                        <strong>{request.role}</strong>
-                      </div>
-                      <div>
-                        <span>REQUEST ID</span>
-                        <strong>{request.id}</strong>
-                      </div>
-                      <div>
-                        <span>REQUESTED ON</span>
-                        <strong>{request.date}</strong>
-                      </div>
-                    </div>
-
-                    <div className="student-request-divider" />
-
-                    <div className="student-request-claims-heading">
-                      <strong>Information requested</strong>
-                      <span>{requestCount(request)} claims</span>
-                    </div>
-
-                    <div className="student-request-claims">
-                      {request.claims.map((claim) => (
-                        <span
-                          key={claim}
-                          className={
-                            isSensitive(claim)
-                              ? "student-sensitive-claim"
-                              : "student-normal-claim"
-                          }
-                        >
-                          {isSensitive(claim) ? "⚠" : "✓"} {getClaimLabel(claim)}
-                        </span>
-                      ))}
-                    </div>
-
-                    <div className="student-request-footer">
-                      <span>
-                        <span className="student-security-dot" />
-                        Your approval is required
-                      </span>
-
-                      <div>
-                        <button
-                          className="student-review-button"
-                          onClick={() => setSelectedRequest(request)}
-                        >
-                          Review details
-                        </button>
-
-                        <button
-                          className="student-approve-button"
-                          onClick={() => openConsent(request, "Approved")}
-                        >
-                          Review & consent →
-                        </button>
-                      </div>
-                    </div>
-                  </article>
-                ))}
-
-                {filteredRequests.length === 0 && (
-                  <div className="student-empty">
-                    <span>✓</span>
-                    <h3>You're all caught up</h3>
-                    <p>No pending verification requests found.</p>
-                  </div>
-                )}
-              </div>
-            </section>
+            <section className="student-list-panel">{openLinkForm}</section>
           )}
 
           {/* HISTORY */}
@@ -782,16 +537,28 @@ export default function StudentPage() {
                   </p>
                 </div>
 
-                <span className="student-vault-badge">
-                  Private activity log
-                </span>
+                <div className="flex gap-2">
+                  <button
+                    className="student-review-button"
+                    onClick={exportHistory}
+                    disabled={history.length === 0}
+                  >
+                    Export receipts (.json)
+                  </button>
+                  <button
+                    className="student-decline-button"
+                    onClick={() => setConfirmClear(true)}
+                    disabled={history.length === 0}
+                  >
+                    Clear history
+                  </button>
+                </div>
               </div>
 
               <div className="student-table-wrap">
                 <table className="student-table">
                   <thead>
                     <tr>
-                      <th>REQUEST ID</th>
                       <th>COMPANY</th>
                       <th>JOB ROLE</th>
                       <th>CLAIMS</th>
@@ -802,15 +569,16 @@ export default function StudentPage() {
 
                   <tbody>
                     {filteredHistory.map((item) => (
-                      <tr key={item.id}>
-                        <td><code>{item.id}</code></td>
-                        <td><strong>{item.company}</strong></td>
-                        <td>{item.role}</td>
-                        <td>{item.claims.length} items</td>
-                        <td>{item.date}</td>
+                      <tr key={item.requestId}>
+                        <td><strong>{item.companyName}</strong></td>
+                        <td>{item.jobTitle}</td>
+                        <td>{item.claims.map(itemLabel).join(", ") || "None"}</td>
+                        <td>{formatDate(item.at)}</td>
                         <td>
-                          <span className={`student-status ${statusClass(item.status)}`}>
-                            {item.status}
+                          <span
+                            className={`student-status ${statusClass(item.claims.length > 0 ? "Shared" : "Declined")}`}
+                          >
+                            {item.claims.length > 0 ? "Shared" : "Declined"}
                           </span>
                         </td>
                       </tr>
@@ -836,217 +604,38 @@ export default function StudentPage() {
         </div>
       </div>
 
-      {/* REVIEW REQUEST MODAL */}
-      {selectedRequest && (
-        <div
-          className="student-modal-overlay"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setSelectedRequest(null);
-          }}
-        >
-          <div className="student-modal">
-            <div className="student-modal-heading">
-              <div>
-                <span className="student-modal-overline">
-                  REQUEST DETAILS
-                </span>
-                <h2>Review verification request</h2>
-                <p>Check the company and requested claims.</p>
-              </div>
-
-              <button
-                className="student-close"
-                onClick={() => setSelectedRequest(null)}
-              >
-                ×
-              </button>
-            </div>
-
-            <div className="student-review-company">
-              <div className="student-company-avatar large">
-                {selectedRequest.company.charAt(0)}
-              </div>
-              <div>
-                <strong>{selectedRequest.company}</strong>
-                <p>{selectedRequest.recruiter} · {selectedRequest.role}</p>
-              </div>
-              <span className="student-status student-status-pending">
-                Pending
-              </span>
-            </div>
-
-            <div className="student-review-section">
-              <h3>Requested eligibility claims</h3>
-
-              {selectedRequest.claims.map((claim) => (
-                <div className="student-review-claim" key={claim}>
-                  <span>
-                    {isSensitive(claim) ? "⚠" : "✓"}
-                  </span>
-
-                  <div>
-                    <strong>{getClaimLabel(claim)}</strong>
-                    <p>
-                      {isSensitive(claim)
-                        ? "Sensitive information · Requires special scrutiny"
-                        : "Eligibility fact · Minimal disclosure"}
-                    </p>
-                  </div>
-
-                  <span
-                    className={
-                      isSensitive(claim)
-                        ? "student-protected-label"
-                        : "student-claim-label"
-                    }
-                  >
-                    {isSensitive(claim) ? "Sensitive" : "Claim"}
-                  </span>
-                </div>
-              ))}
-            </div>
-
-            <div className="student-firewall-notice">
-              <span>♧</span>
-              <div>
-                <strong>Privacy Firewall check</strong>
-                <p>
-                  Review the recruiter and each requested claim. Sensitive
-                  requests should be checked against your job policy and
-                  privacy rules before any disclosure.
-                </p>
-              </div>
-            </div>
-
-            <div className="student-modal-actions">
-              <button
-                className="student-decline-button"
-                onClick={() => openConsent(selectedRequest, "Declined")}
-              >
-                Decline request
-              </button>
-
-              <button
-                className="student-approve-button"
-                onClick={() => openConsent(selectedRequest, "Approved")}
-              >
-                Continue to consent →
-              </button>
-            </div>
-
-            <p className="student-demo-note">
-              No data is shared merely by opening this review.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* FINAL CONSENT MODAL */}
-      {consentRequest && (
+      {confirmClear && (
         <div className="student-modal-overlay">
-          <div className="student-modal">
+          <div className="student-modal" role="dialog" aria-modal="true" aria-label="Clear history">
             <div className="student-modal-heading">
               <div>
-                <span className="student-modal-overline">
-                  EXPLICIT USER CONSENT
-                </span>
-                <h2>
-                  {decision === "Approved"
-                    ? "Confirm sharing decision"
-                    : "Decline verification request"}
-                </h2>
+                <h2>Clear your history?</h2>
                 <p>
-                  {consentRequest.company} · {consentRequest.role}
+                  This deletes your local history. Future warnings will not know
+                  what you shared before.
                 </p>
               </div>
-
-              <button
-                className="student-close"
-                onClick={() => setConsentRequest(null)}
-              >
-                ×
-              </button>
             </div>
-
-            {decision === "Approved" ? (
-              <>
-                <div className="student-consent-warning">
-                  <span>!</span>
-                  <div>
-                    <strong>Review before approving</strong>
-                    <p>
-                      This demo records a consent decision. In production,
-                      the wallet must authorize the actual disclosure, and
-                      the privacy firewall must enforce the permitted claims.
-                    </p>
-                  </div>
-                </div>
-
-                <h3 className="student-consent-title">
-                  Claims included in this request
-                </h3>
-
-                {consentRequest.claims.map((claim) => (
-                  <div className="student-consent-item" key={claim}>
-                    <span>✓</span>
-                    {getClaimLabel(claim)}
-                    {isSensitive(claim) && (
-                      <span className="student-sensitive-label">
-                        Sensitive
-                      </span>
-                    )}
-                  </div>
-                ))}
-              </>
-            ) : (
-              <div className="student-consent-warning decline">
-                <span>!</span>
-                <div>
-                  <strong>You are declining this request.</strong>
-                  <p>
-                    No proof will be shared through this demo. The decision
-                    will appear in your sharing history.
-                  </p>
-                </div>
-              </div>
-            )}
-
             <div className="student-modal-actions">
-              <button
-                className="student-decline-button"
-                onClick={() => setConsentRequest(null)}
-              >
-                Go back
+              <button className="student-review-button" onClick={() => setConfirmClear(false)}>
+                Cancel
               </button>
-
               <button
-                className={
-                  decision === "Approved"
-                    ? "student-approve-button"
-                    : "student-confirm-decline"
-                }
-                onClick={submitConsent}
+                className="student-confirm-decline"
+                onClick={async () => {
+                  await clearHistory();
+                  await queryClient.invalidateQueries({ queryKey: ["student", "history"] });
+                  setConfirmClear(false);
+                }}
               >
-                {decision === "Approved"
-                  ? "Confirm consent"
-                  : "Confirm decline"}
+                Clear history
               </button>
             </div>
-
-            <p className="student-demo-note">
-              This action currently updates local demo state only.
-            </p>
           </div>
         </div>
       )}
 
-      {/* TOAST */}
-      {toast && (
-        <div className="student-toast">
-          <span>✓</span>
-          {toast}
-        </div>
-      )}
+      {toast}
     </main>
   );
 }

@@ -5,6 +5,7 @@ import {
   createDisclosureProof,
   deriveClaims,
   issueCredential,
+  verifyCredential,
   verifyDisclosureProof,
   type Credential,
   type DisclosureProof,
@@ -64,6 +65,15 @@ describe("credential", () => {
     const gpa8 = credential.claims.find((c) => c.key === "gpa_gte_8")!;
     forged.disclosed.push({ ...gpa8, proof: tree.getProof([gpa8.key, gpa8.value, gpa8.salt]) as `0x${string}`[] });
     expect(await check(forged)).toEqual({ valid: true, claims: ["degree_cs"] });
+  });
+
+  it("checks a whole credential before it is saved", async () => {
+    expect((await verifyCredential(credential, chain)).valid).toBe(true);
+    const claims = credential.claims.map((c) => ({ ...c, value: true }));
+    expect(await verifyCredential({ ...credential, claims }, chain)).toEqual({
+      valid: false,
+      reason: "bad_merkle_proof",
+    });
   });
 
   it("rejects tampered claims", async () => {

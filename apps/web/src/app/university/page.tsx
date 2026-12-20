@@ -1,82 +1,47 @@
 
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { deriveClaims, type ClaimKey, type Credential } from "@proofpair/core";
+import Link from "next/link";
+import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import type { Address, Hex } from "viem";
+import { useConnection } from "wagmi";
+import { ConnectWallet } from "@/components/connect-wallet";
+import { QrShare } from "@/components/qr-share";
+import { useToast } from "@/components/toast";
+import { issue, revokeCredential, shareCredential } from "@/lib/api";
+import { itemLabel } from "@/lib/claims";
+import { errorMessage, formatDate } from "@/lib/format";
+import { useAction, useIssuer, useRevoked, useStoredList } from "@/lib/hooks";
 import "./university.css";
 
 type Tab = "issue" | "credentials";
 
-type Credential = {
-  id: string;
+/** What the university keeps in this browser. The credential itself goes to the student. */
+type IssuedRecord = {
+  statusId: Hex;
+  issuer: Address;
   studentRef: string;
   degree: string;
-  graduationYear: string;
-  issuedAt: string;
-  status: "Active" | "Revoked";
+  issuedAt: number;
 };
-
-const initialCredentials: Credential[] = [
-  {
-    id: "0x82a91f4c7e31",
-    studentRef: "STU-2026-001",
-    degree: "Computer Science",
-    graduationYear: "2026",
-    issuedAt: "18 Dec 2026",
-    status: "Active",
-  },
-  {
-    id: "0x31b72d9a8f20",
-    studentRef: "STU-2026-002",
-    degree: "Mathematics",
-    graduationYear: "2025",
-    issuedAt: "17 Dec 2026",
-    status: "Active",
-  },
-  {
-    id: "0x94c18e2f6a73",
-    studentRef: "STU-2025-003",
-    degree: "Electrical Engineering",
-    graduationYear: "2025",
-    issuedAt: "15 Dec 2026",
-    status: "Revoked",
-  },
-];
 
 export default function UniversityPage() {
   const [activeTab, setActiveTab] = useState<Tab>("issue");
-  const [credentials, setCredentials] =
-  useState<Credential[]>(initialCredentials);
+  const { address } = useConnection();
+  const issuer = useIssuer(address);
+  const isUniversity = issuer.data?.registered === true && issuer.data.kind === "university";
+  const queryClient = useQueryClient();
 
-const [storageReady, setStorageReady] = useState(false);
+  const [records, updateRecords] = useStoredList<IssuedRecord>("pp.university.issued");
+  const credentials = records.filter((item) => item.issuer === address);
+  const revoked = useRevoked(credentials);
+  const isRevoked = (statusId: Hex) => revoked.data?.has(statusId) ?? false;
 
-// Load saved credentials
-useEffect(() => {
-  try {
-    const saved = localStorage.getItem("pp.university.issued");
-
-    if (saved) {
-      const parsed = JSON.parse(saved);
-
-      if (Array.isArray(parsed)) {
-        setCredentials(parsed);
-      }
-    }
-  } catch (error) {
-    console.error("Could not load credentials:", error);
-  } finally {
-    setStorageReady(true);
-  }
-}, []);
-
-// Save whenever credentials change
-useEffect(() => {
-  if (!storageReady) return;
-
-  localStorage.setItem(
-    "pp.university.issued",
-    JSON.stringify(credentials)
-  );
-}, [credentials, storageReady]);
+  const issuing = useAction();
+  const revoking = useAction();
+  const { toast, notify } = useToast();
 
   const [studentRef, setStudentRef] = useState("");
   const [degree, setDegree] = useState("Computer Science");
@@ -84,110 +49,88 @@ useEffect(() => {
   const [gradYear, setGradYear] = useState("2027");
   const [activeStudent, setActiveStudent] = useState(true);
 
-  const [issued, setIssued] = useState(false);
-  const [error, setError] = useState("");
+  const [issued, setIssued] = useState<{ credential: Credential; linkId: string } | null>(null);
   const [search, setSearch] = useState("");
-  const [showConfirm, setShowConfirm] = useState<string | null>(null);
+  const [showConfirm, setShowConfirm] = useState<Hex | null>(null);
 
   const numericGpa = Number(gpa);
 
-  const claims = useMemo(
-    () => [
-      {
-        label: "Computer Science degree",
-        allowed: degree === "Computer Science",
-      },
-      {
-        label: "GPA ≥ 7.0",
-        allowed: Number.isFinite(numericGpa) && numericGpa >= 7,
-      },
-      {
-        label: "GPA ≥ 8.0",
-        allowed: Number.isFinite(numericGpa) && numericGpa >= 8,
-      },
-      {
-        label: "Active student",
-        allowed: activeStudent,
-      },
-      {
-        label: "Graduation year 2025–2026",
-        allowed: ["2025", "2026"].includes(gradYear),
-      },
-    ],
-    [degree, numericGpa, activeStudent, gradYear]
-  );
+  const gpaIsValid = gpa !== "" && numericGpa >= 0 && numericGpa <= 10;
+  const facts = { degree, gpa: numericGpa, gradYear: Number(gradYear), activeStudent };
+  const claims = Object.entries(deriveClaims(gpaIsValid ? facts : { ...facts, gpa: 0 })) as [ClaimKey, boolean][];
 
   const filteredCredentials = credentials.filter((item) =>
-    `${item.studentRef} ${item.id} ${item.degree}`
+    `${item.studentRef} ${item.statusId} ${item.degree}`
       .toLowerCase()
       .includes(search.toLowerCase())
   );
 
   const handleIssue = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    setError("");
-    setIssued(false);
+    if (!address) return;
+    if (!studentRef.trim()) return issuing.setError("Please enter a student reference.");
+    if (!gpaIsValid) return issuing.setError("GPA must be between 0.00 and 10.00.");
 
-    if (!studentRef.trim()) {
-      setError("Please enter a student reference.");
-      return;
-    }
-
-    if (studentRef.trim().length > 60) {
-      setError("Student reference must be 60 characters or fewer.");
-      return;
-    }
-
-    if (!Number.isFinite(numericGpa) || numericGpa < 0 || numericGpa > 10) {
-      setError("GPA must be between 0.00 and 10.00.");
-      return;
-    }
-
-    // UI preview only. Replace with api.issueCredential() integration.
-    const newCredential: Credential = {
-      id: `0x${Math.random().toString(16).slice(2, 14)}`,
-      studentRef: studentRef.trim(),
-      degree,
-      graduationYear: gradYear,
-      issuedAt: new Date().toLocaleDateString("en-GB", {
-        day: "2-digit",
-        month: "short",
-        year: "numeric",
-      }),
-      status: "Active",
-    };
-
-    setCredentials((previous) => [newCredential, ...previous]);
-    setIssued(true);
+    issuing.run("Confirm in wallet…", async () => {
+      const credential = await issue(address, facts);
+      updateRecords((saved) => [
+        {
+          statusId: credential.statusId,
+          issuer: credential.issuer,
+          studentRef: studentRef.trim(),
+          degree,
+          issuedAt: credential.issuedAt,
+        },
+        ...saved,
+      ]);
+      // The credential is signed by now: if the relay is down, the download still works.
+      const linkId = await shareCredential(credential).catch(() => "");
+      setIssued({ credential, linkId });
+    });
   };
 
-  const handleRevoke = (id: string) => {
-    setCredentials((previous) =>
-      previous.map((credential) =>
-        credential.id === id
-          ? { ...credential, status: "Revoked" }
-          : credential
-      )
-    );
-    setShowConfirm(null);
+  const handleRevoke = (statusId: Hex) =>
+    revoking.run("Confirm in wallet…", async (setLabel) => {
+      let hash: Hex | undefined;
+      await revokeCredential(statusId, (sent) => {
+        hash = sent;
+        setLabel("Waiting for confirmation…");
+      });
+      setShowConfirm(null);
+      notify("Credential revoked.", hash);
+      await queryClient.invalidateQueries({ queryKey: ["revoked"] });
+    });
+
+  const download = (credential: Credential) => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(credential, null, 2)], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `credential-${credential.statusId.slice(2, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
   };
 
-  const activeCount = credentials.filter(
-    (item) => item.status === "Active"
-  ).length;
+  const revokedCount = credentials.filter((item) => isRevoked(item.statusId)).length;
+  const activeCount = credentials.length - revokedCount;
 
-  const revokedCount = credentials.filter(
-    (item) => item.status === "Revoked"
-  ).length;
+  const issuerLabel = !address
+    ? "Wallet not connected"
+    : issuer.isError
+      ? "Could not read the registry"
+      : issuer.isPending
+        ? "Checking…"
+        : isUniversity
+          ? "Registered university ✓"
+          : "Not registered";
 
   return (
     <main className="uni-dashboard">
       {/* Sidebar */}
       <aside className="uni-sidebar">
-        <a href="/" className="uni-brand">
+        <Link href="/" className="uni-brand">
           <span className="uni-brand-icon">◇</span>
           ProofPair
-        </a>
+        </Link>
 
         <div className="uni-side-label">WORKSPACE</div>
 
@@ -216,7 +159,7 @@ useEffect(() => {
           <div className="uni-profile">
             <div className="uni-avatar">U</div>
             <div>
-              <strong>University Admin</strong>
+              <strong>{issuer.data?.registered ? issuer.data.name : "University"}</strong>
               <p>Issuer workspace</p>
             </div>
             <span className="uni-profile-menu">•••</span>
@@ -237,10 +180,7 @@ useEffect(() => {
             <span className="uni-testnet">
               <span /> Testnet demo · Base Sepolia
             </span>
-            <div className="uni-wallet-placeholder">
-              <span className="uni-wallet-dot" />
-              Demo preview · Wallet integration pending
-            </div>
+            <ConnectWallet />
           </div>
         </header>
 
@@ -258,7 +198,7 @@ useEffect(() => {
             <div className="uni-issuer-status">
               <span className="uni-status-dot" />
               Issuer status
-              <strong>Demo preview</strong>
+              <strong>{issuerLabel}</strong>
             </div>
           </section>
 
@@ -270,7 +210,7 @@ useEffect(() => {
                 <span className="uni-stat-icon purple">▤</span>
               </div>
               <strong>{credentials.length}</strong>
-              <p>Credentials in this preview</p>
+              <p>Issued from this browser</p>
             </div>
 
             <div className="uni-stat-card">
@@ -279,7 +219,7 @@ useEffect(() => {
                 <span className="uni-stat-icon green">✓</span>
               </div>
               <strong>{activeCount}</strong>
-              <p>Currently marked active</p>
+              <p>Not revoked onchain</p>
             </div>
 
             <div className="uni-stat-card">
@@ -288,7 +228,7 @@ useEffect(() => {
                 <span className="uni-stat-icon red">⊘</span>
               </div>
               <strong>{revokedCount}</strong>
-              <p>Marked as revoked</p>
+              <p>Revoked onchain</p>
             </div>
 
             <div className="uni-stat-card">
@@ -310,7 +250,7 @@ useEffect(() => {
     className={activeTab === "issue" ? "active" : ""}
     onClick={() => {
       setActiveTab("issue");
-      setIssued(false);
+      setIssued(null);
     }}
   >
     <span>＋</span> Issue Credential
@@ -326,12 +266,22 @@ useEffect(() => {
   </button>
 </div>
 
-              <span className="uni-live-indicator">
-                <span /> Preview mode
-              </span>
             </div>
 
-            {activeTab === "issue" ? (
+            {!isUniversity ? (
+              <div className="uni-empty">
+                <span>♧</span>
+                <h3>
+                  {!address
+                    ? "Connect the university wallet to continue"
+                    : issuer.isError
+                      ? errorMessage(issuer.error)
+                      : issuer.isPending
+                        ? "Checking the issuer registry…"
+                        : "This wallet is not a registered university."}
+                </h3>
+              </div>
+            ) : activeTab === "issue" ? (
               <div className="uni-issue-layout">
                 <div className="uni-form-panel">
                   <div className="uni-panel-heading">
@@ -348,14 +298,31 @@ useEffect(() => {
                   {issued ? (
                     <div className="uni-success">
                       <div className="uni-success-icon">✓</div>
-                      <h2>Credential preview created</h2>
-                      <p>
-                        The credential has been added to the local preview.
-                        No blockchain transaction has been submitted.
-                      </p>
+                      <h2>Credential signed</h2>
+                      {issued.linkId ? (
+                        <>
+                          <p>
+                            Let the student scan this code. The link works once
+                            and expires in 10 minutes.
+                          </p>
+                          <QrShare path={`/student/import/${issued.linkId}`} title="Credential link" />
+                        </>
+                      ) : (
+                        <p>
+                          The link could not be created. Download the credential
+                          and send the file to the student.
+                        </p>
+                      )}
                       <button
+                        className="uni-secondary-action"
+                        onClick={() => download(issued.credential)}
+                      >
+                        Download credential (.json)
+                      </button>
+                      <button
+                        className="mt-2.5!"
                         onClick={() => {
-                          setIssued(false);
+                          setIssued(null);
                           setStudentRef("");
                         }}
                       >
@@ -460,18 +427,18 @@ useEffect(() => {
                         </button>
                       </div>
 
-                      {error && (
-                        <div className="uni-form-error">{error}</div>
+                      {issuing.error && (
+                        <div className="uni-form-error" role="alert">{issuing.error}</div>
                       )}
 
-                      <button type="submit" className="uni-issue-button">
-                        <span>✧</span> Create credential preview
+                      <button type="submit" className="uni-issue-button" disabled={!!issuing.busy}>
+                        <span>✧</span> {issuing.busy || "Issue & sign credential"}
                         <span>→</span>
                       </button>
 
                       <p className="uni-form-footnote">
-                        <span>♧</span> This is a UI preview. Connect your
-                        university wallet to issue a real signed credential.
+                        <span>♧</span> Signing is free. Nothing about the student
+                        is written onchain.
                       </p>
                     </form>
                   )}
@@ -493,15 +460,11 @@ useEffect(() => {
                   </p>
 
                   <div className="uni-claim-list">
-                    {claims.map((claim) => (
-                      <div className="uni-claim" key={claim.label}>
-                        <span>{claim.label}</span>
-                        <span
-                          className={`uni-claim-badge ${
-                            claim.allowed ? "allowed" : "blocked"
-                          }`}
-                        >
-                          {claim.allowed ? "✓ Allowed" : "✕ Not met"}
+                    {claims.map(([key, isTrue]) => (
+                      <div className="uni-claim" key={key}>
+                        <span>{itemLabel(key)}</span>
+                        <span className={`uni-claim-badge ${isTrue ? "allowed" : "blocked"}`}>
+                          {isTrue ? "✓ Provable" : "✕ Not met"}
                         </span>
                       </div>
                     ))}
@@ -524,7 +487,7 @@ useEffect(() => {
                   </div>
                   <div className="uni-preview-footer">
                     <span>Network</span>
-                    <strong>Base Sepolia · Demo</strong>
+                    <strong>Base Sepolia</strong>
                   </div>
                 </aside>
               </div>
@@ -568,30 +531,33 @@ useEffect(() => {
                     </thead>
                     <tbody>
                       {filteredCredentials.map((item) => (
-                        <tr key={item.id}>
+                        <tr key={item.statusId}>
                           <td>
                             <strong>{item.studentRef}</strong>
                           </td>
                           <td>{item.degree}</td>
-                          <td>{item.issuedAt}</td>
+                          <td>{formatDate(item.issuedAt)}</td>
                           <td>
-                            <code>{item.id.slice(0, 12)}…</code>
+                            <code>{item.statusId.slice(0, 12)}…</code>
                           </td>
                           <td>
                             <span
                               className={`uni-status ${
-                                item.status === "Active" ? "active" : "revoked"
+                                isRevoked(item.statusId) ? "revoked" : "active"
                               }`}
                             >
                               <span />
-                              {item.status}
+                              {revoked.isError ? "Unknown" : revoked.isPending ? "Checking…" : isRevoked(item.statusId) ? "Revoked" : "Active"}
                             </span>
                           </td>
                           <td>
-                            {item.status === "Active" ? (
+                            {!isRevoked(item.statusId) ? (
                               <button
                                 className="uni-revoke"
-                                onClick={() => setShowConfirm(item.id)}
+                                onClick={() => {
+                                  revoking.setError("");
+                                  setShowConfirm(item.statusId);
+                                }}
                               >
                                 Revoke
                               </button>
@@ -618,7 +584,7 @@ useEffect(() => {
                     Showing {filteredCredentials.length} of {credentials.length}{" "}
                     credentials
                   </span>
-                  <span>Demo data · Local preview</span>
+                  <span>Student references stay in this browser</span>
                 </div>
               </div>
             )}
@@ -642,22 +608,23 @@ useEffect(() => {
               once revocation is completed. This action cannot be undone.
             </p>
             <div className="uni-modal-actions">
-              <button onClick={() => setShowConfirm(null)}>
+              <button onClick={() => setShowConfirm(null)} disabled={!!revoking.busy}>
                 Cancel
               </button>
               <button
                 className="uni-confirm-revoke"
                 onClick={() => handleRevoke(showConfirm)}
+                disabled={!!revoking.busy}
               >
-                Confirm revocation
+                {revoking.busy || "Confirm revocation"}
               </button>
             </div>
-            <small>
-              Preview only. Real revocation requires a wallet transaction.
-            </small>
+            {revoking.error && <div className="uni-form-error" role="alert">{revoking.error}</div>}
           </div>
         </div>
       )}
+
+      {toast}
     </main>
   );
 }
