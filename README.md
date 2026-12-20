@@ -95,5 +95,12 @@ If you cloned without `--recurse-submodules`: `git submodule update --init --rec
 
 ## Status
 
-Contracts, core library, relay and all screens work together on a local chain.
-Not deployed to Base Sepolia yet, see [contracts/README.md](contracts/README.md).
+Contracts, core library, relay and all screens work together. The contracts are live on Base Sepolia:
+
+| Contract | Address |
+|---|---|
+| IssuerRegistry | [`0x22BAdDc29841B634B29877e73e68e3421e46d463`](https://sepolia.basescan.org/address/0x22BAdDc29841B634B29877e73e68e3421e46d463) |
+| JobPolicy | [`0x4653750cADA4a2Ea1DF5dAf5779294c942B66Cad`](https://sepolia.basescan.org/address/0x4653750cADA4a2Ea1DF5dAf5779294c942B66Cad) |
+| CredentialRegistry | [`0xF311701F5D1094B5896d60F39d9cA9987DdA92A4`](https://sepolia.basescan.org/address/0xF311701F5D1094B5896d60F39d9cA9987DdA92A4) |
+
+The web app itself is not deployed yet.
