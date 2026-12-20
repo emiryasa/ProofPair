@@ -4,6 +4,9 @@ import type { Address } from "viem";
 
 export const CHAIN_ID = 84532;
 
+/** Shared by every ProofPair EIP-712 signature. */
+export const EIP712_DOMAIN = { name: "ProofPair", version: "1", chainId: CHAIN_ID } as const;
+
 export const CONTRACTS: Record<"issuerRegistry" | "jobPolicy" | "credentialRegistry", Address | undefined> = {
   issuerRegistry: undefined,
   jobPolicy: undefined,
