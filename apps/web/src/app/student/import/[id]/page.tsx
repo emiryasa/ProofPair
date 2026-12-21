@@ -1,96 +1,194 @@
 "use client";
 
-import { verifyCredential } from "@proofpair/core";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { chain, receiveCredential } from "@/lib/api";
+
+import { getCredentialImportPreview } from "@/lib/student/api-adapter";
 import { itemLabel } from "@/lib/claims";
-import { errorMessage, formatDate } from "@/lib/format";
-import { useAction } from "@/lib/hooks";
-import { saveCredential } from "@/lib/student-store";
-import { BackToWallet, Notice, StudentShell } from "../../shell";
+import { errorMessage } from "@/lib/format";
 
-export default function ImportPage() {
-  const { id } = useParams<{ id: string }>();
+import { saveStudentCredential } from "@/lib/student/storage";
+
+import type {
+  CredentialImportPreview,
+  StoredCredential,
+} from "@/lib/student/models";
+
+import "../../student.css";
+
+export default function StudentImportPage() {
+  const params = useParams<{ id: string }>();
   const router = useRouter();
-  const queryClient = useQueryClient();
-  const { busy, error, run } = useAction();
 
-  // The link works once, so never ask again for a credential we already hold.
-  const received = useQuery({
-    queryKey: ["import", id],
-    queryFn: () => receiveCredential(id),
-    staleTime: Infinity,
-    gcTime: Infinity,
-    retry: false,
-  });
-  const credential = received.data;
-  // Separate from the download, so a failed chain read can be retried without losing the credential.
-  const check = useQuery({
-    queryKey: ["import-check", id],
-    enabled: !!credential,
-    queryFn: async () => {
-      const result = await verifyCredential(credential!, chain());
-      const issuer = await chain().getIssuerStatus(credential!.issuer);
-      return { valid: result.valid, university: issuer.registered ? issuer.name : "" };
-    },
-  });
+  const [preview, setPreview] =
+    useState<CredentialImportPreview | null>(null);
 
-  const save = () =>
-    run("Saving…", async () => {
-      await saveCredential(credential!);
-      await queryClient.invalidateQueries({ queryKey: ["student"] });
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let mounted = true;
+
+    async function loadPreview() {
+      try {
+        const result = await getCredentialImportPreview(params.id);
+
+        if (mounted) {
+          setPreview(result);
+        }
+      } catch (err) {
+        if (mounted) {
+          setError(errorMessage(err));
+        }
+      } finally {
+        if (mounted) setLoading(false);
+      }
+    }
+
+    void loadPreview();
+
+    return () => {
+      mounted = false;
+    };
+  }, [params.id]);
+
+  const handleSave = async () => {
+    if (!preview) return;
+
+    setSaving(true);
+    setError("");
+
+    try {
+      const stored: StoredCredential = {
+        id: preview.credential.statusId,
+        universityName: preview.universityName,
+        issuedAt: preview.issuedAt,
+        credential: preview.credential,
+        importedAt: Date.now(),
+      };
+
+      await saveStudentCredential(stored);
+
       router.push("/student");
-    });
+    } catch {
+      setError("Unable to save this credential to your wallet.");
+    } finally {
+      setSaving(false);
+    }
+  };
 
-  const problem = received.error ?? check.error;
   return (
-    <StudentShell overline="NEW CREDENTIAL" title="Save a credential to your wallet">
-      {problem ? (
-        <Notice tone="bad" title={errorMessage(problem)}>
-          {check.error && "Keep this page open: the link cannot be used again."}
-        </Notice>
-      ) : !credential || !check.data ? (
-        <p className="text-xs text-neutral-400">Checking the credential…</p>
-      ) : !check.data.valid ? (
-        <Notice tone="bad" title="This credential is not valid.">
-          It was revoked, changed, or not signed by a registered university.
-        </Notice>
-      ) : (
-        <>
-          <Notice tone="good" title={check.data.university}>
-            Registered university · issued on {formatDate(credential.issuedAt)}
-          </Notice>
-          <h3 className="student-consent-title">What this credential says about you</h3>
-          {credential.claims.map((claim) => (
-            <div className="student-consent-item" key={claim.key}>
-              <span>{claim.value ? "✓" : "–"}</span>
-              {itemLabel(claim.key)}
-              {!claim.value && " (not met)"}
+    <main className="student-dashboard">
+      <div className="student-main" style={{ marginLeft: 0 }}>
+        <div className="student-content">
+          <section className="student-heading">
+            <div>
+              <div className="student-overline">
+                STUDENT WALLET
+              </div>
+              <h1>Import credential</h1>
+              <p>
+                Review the credential before saving it to your local wallet.
+              </p>
             </div>
-          ))}
-          <p className="student-demo-note">
-            It is stored only in this browser. Clearing browser data deletes it, and this link works once.
-          </p>
-          {error && <Notice tone="bad" title={error} />}
-          <div className="student-modal-actions">
-            <button className="student-decline-button" onClick={() => router.push("/student")} disabled={!!busy}>
-              Cancel
-            </button>
-            <button className="student-approve-button" onClick={save} disabled={!!busy}>
-              {busy || "Save to my wallet"}
-            </button>
-          </div>
-        </>
-      )}
-      {check.error && (
-        <div className="student-modal-actions">
-          <button className="student-approve-button" onClick={() => check.refetch()}>
-            Try again
-          </button>
+          </section>
+
+          <section className="student-panel">
+            {loading && (
+              <p>Loading credential preview...</p>
+            )}
+
+            {!loading && error && (
+              <div role="alert">
+                <h3>Unable to import credential</h3>
+                <p>{error}</p>
+
+                <button
+                  className="student-review-button"
+                  onClick={() => router.push("/student")}
+                >
+                  Back to wallet
+                </button>
+              </div>
+            )}
+
+            {!loading && preview && (
+              <>
+                <div className="student-panel-heading">
+                  <div>
+                    <h3>Credential preview</h3>
+                    <p>
+                      Issued by {preview.universityName}
+                    </p>
+                  </div>
+                  <span className="student-status student-status-active">
+                    ✓ Verified
+                  </span>
+                </div>
+
+                <div className="student-credential-details">
+                  <div>
+                    <span>University</span>
+                    <strong>{preview.universityName}</strong>
+                  </div>
+
+                  <div>
+                    <span>Issued on</span>
+                    <strong>
+                      {new Date(preview.issuedAt).toLocaleDateString()}
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="student-review-section">
+                  <h3>Included claims</h3>
+
+                  <div className="student-request-claims">
+                    {preview.claims.map((claim) => (
+                      <span
+                        className="student-normal-claim"
+                        key={claim}
+                      >
+                        {itemLabel(claim)}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <p className="student-demo-note">
+                  Signed by a registered university and not revoked. It
+                  stays in this browser only.
+                </p>
+
+                {error && (
+                  <p role="alert">{error}</p>
+                )}
+
+                <div className="student-modal-actions">
+                  <button
+                    className="student-decline-button"
+                    onClick={() => router.push("/student")}
+                    disabled={saving}
+                  >
+                    Cancel
+                  </button>
+
+                  <button
+                    className="student-approve-button"
+                    onClick={handleSave}
+                    disabled={saving}
+                  >
+                    {saving
+                      ? "Saving..."
+                      : "Save to my wallet"}
+                  </button>
+                </div>
+              </>
+            )}
+          </section>
         </div>
-      )}
-      {(received.error || check.data?.valid === false) && <BackToWallet />}
-    </StudentShell>
+      </div>
+    </main>
   );
 }

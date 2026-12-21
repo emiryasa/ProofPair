@@ -1,15 +1,12 @@
 
 "use client";
 
-import { CLAIM_KEYS, type ClaimKey, type RequestedItem } from "@proofpair/core";
+import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import Link from "next/link";
-import { useState } from "react";
+import { useConnect, useConnection, useConnectors, useDisconnect, useSwitchChain } from "wagmi";
+import { QRCodeSVG } from "qrcode.react";
+import { CHAIN_ID, type ClaimKey, type RequestedItem } from "@proofpair/core";
 import type { Hex } from "viem";
-import { useConnection } from "wagmi";
-import { ConnectWallet } from "@/components/connect-wallet";
-import { QrShare } from "@/components/qr-share";
-import { useToast } from "@/components/toast";
 import {
   createJob as createJobOnchain,
   getAnswer,
@@ -19,12 +16,11 @@ import {
   type Answer,
   type WireRequest,
 } from "@/lib/api";
-import { REQUESTED_ITEMS, itemLabel } from "@/lib/claims";
-import { errorMessage, formatDate, nowSeconds } from "@/lib/format";
+import { errorMessage, formatDate, nowSeconds, shorten } from "@/lib/format";
 import { useAction, useIssuer, useStoredList } from "@/lib/hooks";
-import { ClaimCheckboxes } from "./claim-checkboxes";
+import { getAvailableDashboardTabs, type CompanyDashboardIdentity } from "@/lib/company/types";
+import type { Job, VerificationRequest } from "@/lib/company/models";
 import { JobModal } from "./job-modal";
-import { Modal } from "./modal";
 import { ResultModal } from "./result-modal";
 import { useJobs } from "./use-company";
 import "./company.css";
@@ -40,58 +36,135 @@ type SentRequest = {
   answer?: Answer;
 };
 
-const DEFAULT_CLAIMS: ClaimKey[] = ["degree_cs", "gpa_gte_7"];
 /** How long the relay keeps an answer. */
 const ANSWER_TTL = 24 * 60 * 60;
 
-const EXPIRY_OPTIONS = [
-  { seconds: 15 * 60, label: "15 minutes" },
-  { seconds: 60 * 60, label: "1 hour" },
+const EXPIRY_SECONDS = {
+  "15m": 15 * 60,
+  "1h": 60 * 60,
   // A minute of slack, so signing does not push it over the relay's 24 hour limit.
-  { seconds: 24 * 60 * 60 - 60, label: "24 hours" },
-];
+  "24h": 24 * 60 * 60 - 60,
+};
 
-function requestStatus({ answer, request }: SentRequest) {
+function requestStatus({ answer, request }: SentRequest): VerificationRequest["status"] {
   if (answer) return "declined" in answer ? "Declined" : "Proof received";
   return request.expiresAt > nowSeconds() ? "Waiting" : "Expired";
 }
 
+const policyClaimOptions: {
+  key: ClaimKey;
+  label: string;
+}[] = [
+  { key: "degree_cs", label: "Computer Science degree" },
+  { key: "gpa_gte_7", label: "GPA ≥ 7.0" },
+  { key: "gpa_gte_8", label: "GPA ≥ 8.0" },
+  { key: "grad_year_2025_2026", label: "Graduated 2025–2026" },
+  { key: "active_student", label: "Active student" },
+];
+
+const requestedItemOptions: {
+  key: RequestedItem;
+  label: string;
+}[] = [
+  ...policyClaimOptions,
+  { key: "full_transcript", label: "Full academic transcript" },
+  { key: "exact_gpa", label: "Exact GPA" },
+  { key: "date_of_birth", label: "Date of birth" },
+  { key: "home_address", label: "Home address" },
+];
+
 export default function CompanyPage() {
-  const { address } = useConnection();
+  const { address, chainId } = useConnection();
+  const connectors = useConnectors();
+  const connectWallet = useConnect();
+  const disconnectWallet = useDisconnect();
+  const switchChain = useSwitchChain();
+  const injectedConnector = connectors[0];
+  const connect = ({ connector }: { connector: (typeof connectors)[number] }) =>
+    connectWallet.mutate({ connector, chainId: CHAIN_ID });
+  const disconnect = () => disconnectWallet.mutate();
+  const isConnected = !!address;
+  const isConnecting = connectWallet.isPending;
+  const connectionError = connectWallet.error ?? switchChain.error;
+  const isCorrectNetwork = chainId === CHAIN_ID;
+  const walletLabel = address ? shorten(address) : "Not connected";
+
   const queryClient = useQueryClient();
   const issuer = useIssuer(address);
   const isCompany = issuer.data?.registered === true && issuer.data.kind === "company";
   const jobsQuery = useJobs(address);
-  const jobs = jobsQuery.data ?? [];
-  const authorizedJobs = jobs.filter((job) => job.authorized);
+  const chainJobs = useMemo(() => jobsQuery.data ?? [], [jobsQuery.data]);
+  const authorizedJobs = chainJobs.filter((job) => job.authorized);
+
+  const roles: CompanyDashboardIdentity["roles"] = [
+    ...(isCompany ? (["company_admin"] as const) : []),
+    ...(authorizedJobs.length > 0 ? (["recruiter"] as const) : []),
+  ];
+  const isLoadingData = !!address && (issuer.isPending || jobsQuery.isPending);
+  const loadError = issuer.error ?? jobsQuery.error;
+  const canViewDashboard = roles.length > 0;
+  const availableTabs = getAvailableDashboardTabs(roles);
+  const companyName = isCompany && issuer.data?.registered ? issuer.data.name : "Recruiter";
+  const statusLabel = isCompany
+    ? "Registered company ✓"
+    : `Authorized recruiter for ${authorizedJobs.length} jobs`;
 
   const [activeTab, setActiveTab] = useState<Tab>("overview");
-  const [requests, updateRequests] = useStoredList<SentRequest>(`pp.company.requests.${address}`);
+  const [sent, updateSent] = useStoredList<SentRequest>(`pp.company.requests.${address}`);
   const [descriptions, updateDescriptions] = useStoredList<{ title: string; text: string }>(
     `pp.company.descriptions.${address}`
   );
+  const descriptionOf = (title: string) => descriptions.find((d) => d.title === title)?.text ?? "";
+
+  const jobs: Job[] = chainJobs.map((job) => ({
+    id: Number(job.jobId),
+    title: job.title,
+    description: descriptionOf(job.title),
+    version: job.version,
+    locked: true,
+    recruiters: job.recruiters.filter((r) => r.active).length,
+    claims: job.allowedClaims,
+  }));
+  const requestJobs = jobs.filter((job) => authorizedJobs.some((a) => Number(a.jobId) === job.id));
+
+  const requests: VerificationRequest[] = sent.map((item) => ({
+    id: item.id,
+    candidate: "Candidate",
+    job: item.jobTitle,
+    requested: item.request.requested,
+    status: requestStatus(item),
+    created: formatDate(item.createdAt),
+    expiresAt: new Date(item.request.expiresAt * 1000).toISOString(),
+  }));
 
   const [showCreateJob, setShowCreateJob] = useState(false);
   const [showNewRequest, setShowNewRequest] = useState(false);
-  const [createdRequestId, setCreatedRequestId] = useState("");
-  const [openResultId, setOpenResultId] = useState("");
-  const [openJobId, setOpenJobId] = useState<bigint | null>(null);
+  const [selectedRequest, setSelectedRequest] =
+    useState<VerificationRequest | null>(null);
+  const [sharingRequest, setSharingRequest] =
+    useState<VerificationRequest | null>(null);
+  const [openJobId, setOpenJobId] = useState<number | null>(null);
 
   const [jobTitle, setJobTitle] = useState("");
   const [jobDescription, setJobDescription] = useState("");
-  const [selectedClaims, setSelectedClaims] = useState<ClaimKey[]>(DEFAULT_CLAIMS);
+  const [selectedClaims, setSelectedClaims] =
+    useState<ClaimKey[]>(["degree_cs", "gpa_gte_7"]);
 
-  const [selectedJob, setSelectedJob] = useState("");
-  const [requestedItems, setRequestedItems] = useState<RequestedItem[]>(DEFAULT_CLAIMS);
-  const [expiresIn, setExpiresIn] = useState(EXPIRY_OPTIONS[1].seconds);
+  const [chosenJob, setSelectedJob] = useState("");
+  const selectedJob = chosenJob || String(requestJobs[0]?.id ?? "");
+  const [requestedClaims, setRequestedClaims] =
+    useState<RequestedItem[]>(["degree_cs", "gpa_gte_7"]);
+  const [requestExpiry, setRequestExpiry] = useState<
+    "15m" | "1h" | "24h"
+  >("1h");
 
   const [search, setSearch] = useState("");
   const { busy, error, setError, run } = useAction();
-  const { toast, notify } = useToast();
+  const [toast, setToast] = useState("");
 
   // Ask the relay for answers while a request is open.
-  const unanswered = requests.filter((r) => !r.answer && r.request.expiresAt + ANSWER_TTL > nowSeconds());
-  const waitingCount = requests.filter((r) => requestStatus(r) === "Waiting").length;
+  const unanswered = sent.filter((r) => !r.answer && r.request.expiresAt + ANSWER_TTL > nowSeconds());
+  const waitingCount = sent.filter((r) => requestStatus(r) === "Waiting").length;
   useQuery({
     queryKey: ["answers", unanswered.map((r) => r.id)],
     enabled: unanswered.length > 0,
@@ -100,36 +173,76 @@ export default function CompanyPage() {
       const answers = await Promise.all(unanswered.map((r) => getAnswer(r.id)));
       const byId = new Map(unanswered.map((r, i) => [r.id, answers[i]]));
       if (answers.some(Boolean)) {
-        updateRequests((saved) => saved.map((r) => ({ ...r, answer: r.answer ?? byId.get(r.id) ?? undefined })));
+        updateSent((saved) => saved.map((r) => ({ ...r, answer: r.answer ?? byId.get(r.id) ?? undefined })));
       }
       return answers;
     },
   });
 
   const totalRecruiters = new Set(
-    jobs.flatMap((job) => job.recruiters.filter((r) => r.active).map((r) => r.address))
+    chainJobs.flatMap((job) => job.recruiters.filter((r) => r.active).map((r) => r.address))
   ).size;
-  const descriptionOf = (title: string) => descriptions.find((d) => d.title === title)?.text ?? "";
-  const activeRecruiters = (job: (typeof jobs)[number]) => job.recruiters.filter((r) => r.active).length;
 
-  const matches = (text: string) => text.toLowerCase().includes(search.toLowerCase());
-  const filteredJobs = jobs.filter((job) => matches(`${job.title} ${descriptionOf(job.title)}`));
-  const filteredRequests = requests.filter((r) => matches(`${r.id} ${r.jobTitle}`));
+  const filteredJobs = useMemo(
+    () =>
+      jobs.filter((job) =>
+        `${job.title} ${job.description}`
+          .toLowerCase()
+          .includes(search.toLowerCase())
+      ),
+    [jobs, search]
+  );
 
-  const requestJob = authorizedJobs.find((job) => job.jobId.toString() === selectedJob) ?? authorizedJobs[0];
-  const openJob = jobs.find((job) => job.jobId === openJobId);
-  const openResult = requests.find((r) => r.id === openResultId);
+  const filteredRequests = useMemo(
+    () =>
+      requests.filter((request) =>
+        `${request.id} ${request.candidate} ${request.job}`
+          .toLowerCase()
+          .includes(search.toLowerCase())
+      ),
+    [requests, search]
+  );
+
+  const getClaimLabel = (key: RequestedItem) =>
+    requestedItemOptions.find((claim) => claim.key === key)?.label ?? key;
+
+  const notify = (message: string, hash?: Hex) => {
+    setToast(hash ? `${message} Transaction ${shorten(hash)}` : message);
+    window.setTimeout(() => setToast(""), 8000);
+  };
+
+  const toggleClaim = <T extends string>(
+    key: T,
+    current: T[],
+    setter: (value: T[]) => void
+  ) => {
+    setter(
+      current.includes(key)
+        ? current.filter((item) => item !== key)
+        : [...current, key]
+    );
+  };
+
+  const navigationItems = [
+    ...(availableTabs.includes("jobs")
+      ? [{ id: "jobs", icon: "▤", label: "Job policies" }]
+      : []),
+    ...(availableTabs.includes("requests")
+      ? [{ id: "requests", icon: "⇄", label: "Verification requests" }]
+      : []),
+  ];
 
   const createJob = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const title = jobTitle.trim();
     if (!title) return setError("Please enter a job title.");
+    if (title.length > 80) return setError("Job title must be 80 characters or fewer.");
     if (selectedClaims.length === 0) return setError("Select at least one job requirement.");
 
     run("Confirm in wallet…", async (setLabel) => {
       let hash: Hex | undefined;
-      await createJobOnchain(title, selectedClaims, (sent) => {
-        hash = sent;
+      await createJobOnchain(title, selectedClaims, (sentHash) => {
+        hash = sentHash;
         setLabel("Waiting for confirmation…");
       });
       const text = jobDescription.trim();
@@ -137,7 +250,7 @@ export default function CompanyPage() {
       setShowCreateJob(false);
       setJobTitle("");
       setJobDescription("");
-      setSelectedClaims(DEFAULT_CLAIMS);
+      setSelectedClaims(["degree_cs", "gpa_gte_7"]);
       setActiveTab("jobs");
       notify("Job policy locked and published.", hash);
       await queryClient.invalidateQueries({ queryKey: ["jobs"] });
@@ -146,30 +259,33 @@ export default function CompanyPage() {
 
   const createRequest = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!address || !requestJob) return;
-    if (requestedItems.length === 0) return setError("Select at least one requested item.");
+    if (requestedClaims.length === 0) return setError("Select at least one requested item.");
+    const job = authorizedJobs.find((item) => Number(item.jobId) === Number(selectedJob));
+    if (!address || !job) return setError("Please select a valid job.");
 
     run("Confirm in wallet…", async () => {
       const request = await signRequest(address, {
-        jobId: requestJob.jobId,
-        policyVersion: requestJob.version,
-        requested: requestedItems,
-        expiresAt: nowSeconds() + expiresIn,
+        jobId: job.jobId,
+        policyVersion: job.version,
+        requested: requestedClaims,
+        expiresAt: nowSeconds() + EXPIRY_SECONDS[requestExpiry],
       });
       const id = await shareRequest(request);
-      updateRequests((saved) => [
-        { id, jobTitle: requestJob.title, createdAt: nowSeconds(), request: toWire(request) },
-        ...saved,
-      ]);
-      setCreatedRequestId(id);
-      setRequestedItems(DEFAULT_CLAIMS);
+      const item: SentRequest = { id, jobTitle: job.title, createdAt: nowSeconds(), request: toWire(request) };
+      updateSent((saved) => [item, ...saved]);
+      setShowNewRequest(false);
+      setRequestedClaims(["degree_cs", "gpa_gte_7"]);
       setActiveTab("requests");
+      setSharingRequest({
+        id,
+        candidate: "Candidate",
+        job: job.title,
+        requested: request.requested,
+        status: "Waiting",
+        created: formatDate(item.createdAt),
+        expiresAt: new Date(request.expiresAt * 1000).toISOString(),
+      });
     });
-  };
-
-  const closeNewRequest = () => {
-    setShowNewRequest(false);
-    setCreatedRequestId("");
   };
 
   const statusClass = (status: string) => {
@@ -185,46 +301,80 @@ export default function CompanyPage() {
     }
   };
 
-  const companyName = issuer.data?.registered ? issuer.data.name : "Company / Recruiter";
-  const statusLabel = !address
-    ? "Wallet not connected"
-    : issuer.isError
-      ? "Could not read the registry"
-      : issuer.isPending || jobsQuery.isPending
-        ? "Checking…"
-        : isCompany
-          ? "Registered company ✓"
-          : authorizedJobs.length > 0
-            ? `Authorized recruiter for ${authorizedJobs.length} jobs`
-            : "Not registered";
+  const selectedRequestJob = jobs.find(
+    (job) => job.id === Number(selectedJob)
+  );
 
-  // Covers a missing wallet, loading, read errors and wallets without any role.
-  const blocker = !address
-    ? "Connect a company or recruiter wallet to continue"
-    : issuer.error || jobsQuery.error
-      ? errorMessage(issuer.error ?? jobsQuery.error)
-      : issuer.isPending || jobsQuery.isPending
-        ? "Reading the registry…"
-        : !isCompany && jobs.length === 0
-          ? "This wallet is not a registered company or an authorized recruiter."
-          : "";
+  const outOfPolicyClaims = requestedClaims.filter(
+    (claim) =>
+      !selectedRequestJob?.claims.includes(
+        claim as ClaimKey
+      )
+  );
 
   return (
     <main className="company-dashboard">
-      {/* SIDEBAR */}
-      <aside className="company-sidebar">
-        <Link href="/" className="company-brand">
+      {!canViewDashboard ? (
+        <div className="company-access-pending">
+          <div className="company-access-icon">🔒</div>
+
+          <h2>
+            {!isConnected
+              ? "Connect your wallet"
+              : isLoadingData
+                ? "Checking permissions…"
+                : loadError
+                  ? "Could not read the registry"
+                  : "Not authorized"}
+          </h2>
+
+          <p>
+            {!isConnected
+              ? "Connect your wallet to check your company or recruiter permissions."
+              : isLoadingData
+                ? "Reading the registry on Base Sepolia…"
+                : loadError
+                  ? errorMessage(loadError)
+                  : "This wallet is not a registered company or an authorized recruiter."}
+          </p>
+
+          {!isConnected && (
+            <button
+              type="button"
+              disabled={isConnecting || !injectedConnector}
+              onClick={() => {
+                if (injectedConnector) {
+                  connect({ connector: injectedConnector });
+                }
+              }}
+              className="company-wallet-action"
+            >
+              {isConnecting ? "Connecting..." : "Connect wallet"}
+            </button>
+          )}
+
+          {connectionError && (
+            <div className="company-error">{errorMessage(connectionError)}</div>
+          )}
+
+          {isConnected && !isLoadingData && (
+            <button type="button" onClick={disconnect} className="company-wallet-action">
+              Disconnect
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+          {/* SIDEBAR */}
+          <aside className="company-sidebar">
+        <a href="/" className="company-brand">
           <span className="company-brand-icon">◇</span>
           ProofPair
-        </Link>
+        </a>
 
         <div className="company-side-label">WORKSPACE</div>
 
-        {[
-          { id: "overview", icon: "◫", label: "Overview" },
-          { id: "jobs", icon: "▤", label: "Job policies" },
-          { id: "requests", icon: "⇄", label: "Verification requests" },
-        ].map((item) => (
+        {navigationItems.map((item) => (
           <button
             key={item.id}
             className={`company-side-link ${
@@ -239,7 +389,7 @@ export default function CompanyPage() {
             {item.label}
             {item.id === "requests" && (
               <span className="company-nav-count">
-                {waitingCount}
+                {requests.filter((r) => r.status === "Waiting").length}
               </span>
             )}
           </button>
@@ -258,16 +408,20 @@ export default function CompanyPage() {
             </span>
           </div>
 
-          <div className="company-profile">
-            <div className="company-avatar">{companyName.charAt(0)}</div>
-            <div>
-              <strong>{companyName}</strong>
-              <p>Company workspace</p>
+            <div className="company-profile">
+              <div className="company-avatar">N</div>
+              <div>
+                <strong>
+                  {canViewDashboard
+                    ? companyName
+                    : "Unverified workspace"}
+                </strong>
+                <p>Company workspace</p>
+              </div>
+              <span className="company-menu">•••</span>
             </div>
-            <span className="company-menu">•••</span>
           </div>
-        </div>
-      </aside>
+          </aside>
 
       {/* MAIN */}
       <div className="company-main">
@@ -282,11 +436,50 @@ export default function CompanyPage() {
             <span className="company-testnet">
               <span /> Testnet demo · Base Sepolia
             </span>
-            <ConnectWallet />
+            <div className="company-wallet">
+              {isConnected ? (
+                <>
+                  <span className="company-wallet-indicator" />
+                  <span>{walletLabel}</span>
+
+                  <button
+                    type="button"
+                    onClick={() => disconnect()}
+                    className="company-wallet-action"
+                  >
+                    Disconnect
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isConnecting || !injectedConnector}
+                  onClick={() => {
+                    if (injectedConnector) {
+                      connect({ connector: injectedConnector });
+                    }
+                  }}
+                  className="company-wallet-action"
+                >
+                  {isConnecting ? "Connecting..." : "Connect wallet"}
+                </button>
+              )}
+            </div>
+            {isConnected && !isCorrectNetwork && (
+              <div className="company-error">
+                Please switch your wallet to Base Sepolia.{" "}
+                <button type="button" onClick={() => switchChain.mutate({ chainId: CHAIN_ID })}>
+                  Switch network
+                </button>
+              </div>
+            )}
+            {connectionError && (
+              <div className="company-error">{errorMessage(connectionError)}</div>
+            )}
           </div>
         </header>
 
-        <div className="company-content">
+        <div className="company-content" aria-busy={isLoadingData}>
           {/* PAGE HEADING */}
           <section className="company-heading">
             <div>
@@ -300,7 +493,7 @@ export default function CompanyPage() {
 
             <div className="company-issuer-badge">
               <span />
-              Company status
+              {companyName}
               <strong>{statusLabel}</strong>
             </div>
           </section>
@@ -318,10 +511,10 @@ export default function CompanyPage() {
 
             <div className="company-stat">
               <div className="company-stat-top">
-                <span>Locked versions</span>
+                <span>Locked policies</span>
                 <span className="company-stat-icon green">♧</span>
               </div>
-              <strong>{jobs.reduce((total, job) => total + job.version, 0)}</strong>
+              <strong>{jobs.filter((job) => job.locked).length}</strong>
               <p>Policies secured onchain</p>
             </div>
 
@@ -340,19 +533,12 @@ export default function CompanyPage() {
                 <span className="company-stat-icon amber">◷</span>
               </div>
               <strong>
-                {waitingCount}
+                {requests.filter((r) => r.status === "Waiting").length}
               </strong>
               <p>Awaiting candidate response</p>
             </div>
           </section>
 
-          {blocker ? (
-            <div className="company-empty">
-              <span>♧</span>
-              <h3>{blocker}</h3>
-            </div>
-          ) : (
-            <>
           {/* ACTION BAR */}
           <section className="company-action-bar">
             <div>
@@ -373,7 +559,7 @@ export default function CompanyPage() {
             </div>
 
             <div className="company-actions">
-              {activeTab !== "requests" && isCompany && (
+              {activeTab !== "requests" && (
                 <button
                   className="company-primary-button"
                   onClick={() => {
@@ -392,8 +578,7 @@ export default function CompanyPage() {
                     setError("");
                     setShowNewRequest(true);
                   }}
-                  disabled={authorizedJobs.length === 0}
-                  title={authorizedJobs.length === 0 ? "This wallet is not an authorized recruiter for any job" : undefined}
+                  disabled={jobs.length === 0}
                 >
                   ＋ New request
                 </button>
@@ -418,12 +603,12 @@ export default function CompanyPage() {
 
                   <div className="company-mini-job-list">
                     {jobs.slice(0, 3).map((job) => (
-                      <div className="company-mini-job" key={job.jobId.toString()}>
+                      <div className="company-mini-job" key={job.id}>
                         <div className="company-job-icon">▤</div>
                         <div className="company-mini-job-info">
                           <strong>{job.title}</strong>
                           <p>
-                            v{job.version} · {activeRecruiters(job)} active recruiters
+                            v{job.version} · {job.recruiters} recruiters
                           </p>
                         </div>
                         <span className="company-locked-badge">
@@ -454,16 +639,18 @@ export default function CompanyPage() {
                     {requests.slice(0, 4).map((request) => (
                       <div className="company-mini-request" key={request.id}>
                         <div className="company-request-avatar">
-                          {request.jobTitle.charAt(0)}
+                          {request.candidate.charAt(0)}
                         </div>
                         <div className="company-mini-request-info">
-                          <strong>{request.jobTitle}</strong>
-                          <p>{formatDate(request.createdAt)}</p>
+                          <strong>{request.candidate}</strong>
+                          <p>{request.job}</p>
                         </div>
                         <span
-                          className={`company-status ${statusClass(requestStatus(request))}`}
+                          className={`company-status ${statusClass(
+                            request.status
+                          )}`}
                         >
-                          {requestStatus(request)}
+                          {request.status}
                         </span>
                       </div>
                     ))}
@@ -510,7 +697,7 @@ export default function CompanyPage() {
 
               <div className="company-job-grid">
                 {filteredJobs.map((job) => (
-                  <article className="company-job-card" key={job.jobId.toString()}>
+                  <article className="company-job-card" key={job.id}>
                     <div className="company-job-card-top">
                       <div className="company-job-icon large">▤</div>
                       <span className="company-locked-badge">
@@ -520,12 +707,12 @@ export default function CompanyPage() {
 
                     <h3>{job.title}</h3>
                     <p className="company-job-description">
-                      {descriptionOf(job.title) || "No description provided."}
+                      {job.description || "No description provided."}
                     </p>
 
                     <div className="company-job-meta">
                       <span>Version {job.version}</span>
-                      <span>{activeRecruiters(job)} active recruiters</span>
+                      <span>{job.recruiters} recruiters</span>
                     </div>
 
                     <div className="company-job-divider" />
@@ -535,9 +722,9 @@ export default function CompanyPage() {
                     </div>
 
                     <div className="company-claim-chips">
-                      {job.allowedClaims.map((claim) => (
+                      {job.claims.map((claim) => (
                         <span key={claim}>
-                          ✓ {itemLabel(claim)}
+                          ✓ {getClaimLabel(claim)}
                         </span>
                       ))}
                     </div>
@@ -547,7 +734,7 @@ export default function CompanyPage() {
                         <span /> Immutable policy · v{job.version}
                       </span>
                       <button
-                        onClick={() => setOpenJobId(job.jobId)}
+                        onClick={() => setOpenJobId(job.id)}
                       >
                         Open job →
                       </button>
@@ -589,9 +776,11 @@ export default function CompanyPage() {
                   <thead>
                     <tr>
                       <th>REQUEST ID</th>
+                      <th>CANDIDATE</th>
                       <th>JOB</th>
-                      <th>REQUESTED</th>
+                      <th>REQUESTED CLAIMS</th>
                       <th>CREATED</th>
+                      <th>EXPIRES</th>
                       <th>STATUS</th>
                       <th>ACTION</th>
                     </tr>
@@ -600,42 +789,54 @@ export default function CompanyPage() {
                     {filteredRequests.map((request) => (
                       <tr key={request.id}>
                         <td>
-                          <code>{request.id.slice(0, 8)}</code>
+                          <code>{request.id}</code>
                         </td>
                         <td>
-                          <strong>{request.jobTitle}</strong>
+                          <strong>{request.candidate}</strong>
+                        </td>
+                        <td>{request.job}</td>
+                        <td>
+                          <span className="company-claim-count">
+                            {request.requested.length} items
+                          </span>
+                        </td>
+                        <td>{request.created}</td>
+                        <td>
+                          <p>
+                            Expires:{" "}
+                            {new Date(request.expiresAt).toLocaleString()}
+                          </p>
                         </td>
                         <td>
                           <span
-                            className="company-claim-count"
-                            title={request.request.requested.map(itemLabel).join(", ")}
+                            className={`company-status ${statusClass(
+                              request.status
+                            )}`}
                           >
-                            {request.request.requested.length} items
-                          </span>
-                        </td>
-                        <td>{formatDate(request.createdAt)}</td>
-                        <td>
-                          <span
-                            className={`company-status ${statusClass(requestStatus(request))}`}
-                          >
-                            {requestStatus(request)}
+                            {request.status}
                           </span>
                         </td>
                         <td>
-                          {requestStatus(request) === "Proof received" ? (
+                          {request.status === "Proof received" ? (
                             <button
                               className="company-view-button"
-                              onClick={() => setOpenResultId(request.id)}
+                              onClick={() => setSelectedRequest(request)}
                             >
                               View result →
                             </button>
                           ) : (
                             <span className="company-waiting-action">
-                              {requestStatus(request) === "Waiting"
+                              {request.status === "Waiting"
                                 ? "Awaiting proof"
                                 : "Closed"}
                             </span>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => setSharingRequest(request)}
+                          >
+                            Share request
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -653,9 +854,6 @@ export default function CompanyPage() {
             </section>
           )}
 
-            </>
-          )}
-
           <footer className="company-footer">
             <span>ProofPair · Company & Recruiter Console</span>
             <span>Privacy first. Verify with confidence.</span>
@@ -665,12 +863,29 @@ export default function CompanyPage() {
 
       {/* CREATE JOB MODAL */}
       {showCreateJob && (
-        <Modal
-          overline="JOB MANAGEMENT"
-          title="Create a job policy"
-          text="Define exactly what candidates need to prove for this role."
-          onClose={() => setShowCreateJob(false)}
+        <div
+          className="company-modal-overlay"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setShowCreateJob(false);
+          }}
         >
+          <div className="company-modal" role="dialog" aria-modal="true">
+            <div className="company-modal-heading">
+              <div>
+                <span className="company-modal-overline">JOB MANAGEMENT</span>
+                <h2>Create a job policy</h2>
+                <p>
+                  Define exactly what candidates need to prove for this role.
+                </p>
+              </div>
+              <button
+                className="company-close"
+                onClick={() => setShowCreateJob(false)}
+              >
+                ×
+              </button>
+            </div>
+
             <form onSubmit={createJob}>
               <label className="company-field">
                 Job title <span>*</span>
@@ -691,7 +906,7 @@ export default function CompanyPage() {
                   placeholder="Describe the role and responsibilities..."
                   rows={3}
                 />
-                <small>Optional. Stored in this browser only.</small>
+                <small>Optional. Stored offchain only.</small>
               </label>
 
               <div className="company-field">
@@ -700,7 +915,24 @@ export default function CompanyPage() {
                   <span>{selectedClaims.length} selected</span>
                 </div>
 
-                <ClaimCheckboxes items={CLAIM_KEYS} selected={selectedClaims} onChange={setSelectedClaims} />
+                <div className="company-checkbox-list">
+                  {policyClaimOptions.map((claim) => (
+                    <label className="company-checkbox" key={claim.key}>
+                      <input
+                        type="checkbox"
+                        checked={selectedClaims.includes(claim.key)}
+                        onChange={() =>
+                          toggleClaim(
+                            claim.key,
+                            selectedClaims,
+                            setSelectedClaims
+                          )
+                        }
+                      />
+                      <span>{claim.label}</span>
+                    </label>
+                  ))}
+                </div>
               </div>
 
               <div className="company-warning">
@@ -715,7 +947,7 @@ export default function CompanyPage() {
                 </div>
               </div>
 
-              {error && <div className="company-error" role="alert">{error}</div>}
+              {error && <div className="company-error">{error}</div>}
 
               <div className="company-modal-actions">
                 <button
@@ -730,67 +962,139 @@ export default function CompanyPage() {
                 </button>
               </div>
 
+              <p className="company-demo-note">
+                This sends a transaction from the company wallet. A locked
+                policy can only change by publishing a new version.
+              </p>
             </form>
-        </Modal>
+          </div>
+        </div>
       )}
 
       {/* NEW REQUEST MODAL */}
-      {showNewRequest && createdRequestId && (
-        <Modal
-          overline="CANDIDATE VERIFICATION"
-          title="Request signed"
-          text="Show this code to the candidate. The answer appears in the request list."
-          onClose={closeNewRequest}
+      {showNewRequest && (
+        <div
+          className="company-modal-overlay"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setShowNewRequest(false);
+          }}
         >
-          <QrShare path={`/student/request/${createdRequestId}`} title="Verification request link" />
-        </Modal>
-      )}
-      {showNewRequest && !createdRequestId && (
-        <Modal
-          overline="CANDIDATE VERIFICATION"
-          title="New verification request"
-          text="Choose a job and specify what proof to request."
-          onClose={closeNewRequest}
-        >
+          <div className="company-modal" role="dialog" aria-modal="true">
+            <div className="company-modal-heading">
+              <div>
+                <span className="company-modal-overline">
+                  CANDIDATE VERIFICATION
+                </span>
+                <h2>New verification request</h2>
+                <p>Choose a job and specify what proof to request.</p>
+              </div>
+              <button
+                className="company-close"
+                onClick={() => setShowNewRequest(false)}
+              >
+                ×
+              </button>
+            </div>
+
             <form onSubmit={createRequest}>
-              <label className="company-field">
-                Select job <span>*</span>
+              <label className="company-form-label company-field">
+                Select job
                 <select
-                  value={requestJob?.jobId.toString()}
+                  value={selectedJob}
                   onChange={(e) => setSelectedJob(e.target.value)}
+                  required
                 >
-                  {authorizedJobs.map((job) => (
-                    <option value={job.jobId.toString()} key={job.jobId.toString()}>
+                  {requestJobs.map((job) => (
+                    <option key={job.id} value={String(job.id)}>
                       {job.title}
                     </option>
                   ))}
                 </select>
               </label>
 
-              <label className="company-field">
-                Request expires in
-                <select value={expiresIn} onChange={(e) => setExpiresIn(Number(e.target.value))}>
-                  {EXPIRY_OPTIONS.map((option) => (
-                    <option value={option.seconds} key={option.seconds}>
-                      {option.label}
-                    </option>
-                  ))}
+              <label className="company-form-label company-field">
+                Request expiry
+                <select
+                  value={requestExpiry}
+                  onChange={(event) =>
+                    setRequestExpiry(
+                      event.target.value as "15m" | "1h" | "24h"
+                    )
+                  }
+                >
+                  <option value="15m">15 minutes</option>
+                  <option value="1h">1 hour</option>
+                  <option value="24h">24 hours</option>
                 </select>
               </label>
 
               <div className="company-field">
                 <div className="company-field-heading">
                   <label>Requested items</label>
-                  <span>{requestedItems.length} selected</span>
+                  <span>{requestedClaims.length} selected</span>
                 </div>
 
-                <ClaimCheckboxes
-                  items={REQUESTED_ITEMS}
-                  selected={requestedItems}
-                  onChange={setRequestedItems}
-                  allowed={requestJob?.allowedClaims ?? []}
-                />
+                <div className="company-checkbox-list">
+                  {requestedItemOptions.map((claim) => {
+                    const job = jobs.find(
+                      (item) => item.id === Number(selectedJob)
+                    );
+                    const outside =
+                      !job ||
+                      !policyClaimOptions.some(
+                        (policyClaim) =>
+                          policyClaim.key === claim.key &&
+                          job.claims.includes(policyClaim.key)
+                      );
+
+                    return (
+                      <label
+                        className="company-checkbox request-checkbox"
+                        key={claim.key}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={requestedClaims.includes(claim.key)}
+                          onChange={() =>
+                            toggleClaim(
+                              claim.key,
+                              requestedClaims,
+                              setRequestedClaims
+                            )
+                          }
+                        />
+                        <span>{claim.label}</span>
+                        {outside && (
+                          <span className="company-outside">
+                            Outside job policy
+                          </span>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
+
+              {outOfPolicyClaims.length > 0 && (
+                <div className="company-policy-warning" role="alert">
+                  <strong>Outside job policy</strong>
+
+                  <p>
+                    The following requested items are not included in this
+                    job&apos;s allowed claims:
+                  </p>
+
+                  <ul>
+                    {outOfPolicyClaims.map((claim) => (
+                      <li key={claim}>{getClaimLabel(claim)}</li>
+                    ))}
+                  </ul>
+
+                  <p>
+                    These items may be blocked by the policy firewall.
+                  </p>
+                </div>
+              )}
 
               <div className="company-warning">
                 <span>!</span>
@@ -804,13 +1108,13 @@ export default function CompanyPage() {
                 </div>
               </div>
 
-              {error && <div className="company-error" role="alert">{error}</div>}
+              {error && <div className="company-error">{error}</div>}
 
               <div className="company-modal-actions">
                 <button
                   type="button"
                   className="company-cancel"
-                  onClick={closeNewRequest}
+                  onClick={() => setShowNewRequest(false)}
                 >
                   Cancel
                 </button>
@@ -819,32 +1123,89 @@ export default function CompanyPage() {
                 </button>
               </div>
 
+              <p className="company-demo-note">
+                Signing is free. The candidate checks your authorization
+                onchain before seeing the request.
+              </p>
             </form>
-        </Modal>
+          </div>
+        </div>
       )}
 
-      {openJob && (
-        <JobModal
-          key={openJob.version}
-          job={openJob}
-          onClose={() => setOpenJobId(null)}
-          onChanged={async (message, hash) => {
-            notify(message, hash);
-            await queryClient.invalidateQueries({ queryKey: ["jobs"] });
-          }}
-        />
+      {sharingRequest && (
+        <div className="company-modal-overlay company-modal-backdrop">
+          <div
+            className="company-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="share-request-title"
+          >
+            <h2 id="share-request-title">Share verification request</h2>
+
+            <p>{sharingRequest.id}</p>
+
+            <QRCodeSVG
+              value={`${window.location.origin}/student/request/${sharingRequest.id}`}
+              size={220}
+              level="H"
+              includeMargin
+            />
+
+            <p>Candidate can scan this QR code to open the request.</p>
+
+            <code>{`${window.location.origin}/student/request/${sharingRequest.id}`}</code>
+
+            <button
+              type="button"
+              onClick={() => setSharingRequest(null)}
+            >
+              Close
+            </button>
+          </div>
+        </div>
       )}
 
-      {openResult?.answer && !("declined" in openResult.answer) && (
-        <ResultModal
-          key={openResult.id}
-          proof={openResult.answer}
-          request={openResult.request}
-          onClose={() => setOpenResultId("")}
-        />
-      )}
+      {/* PROOF RESULT */}
+      {(() => {
+        const result = sent.find((item) => item.id === selectedRequest?.id);
+        return (
+          result?.answer &&
+          !("declined" in result.answer) && (
+            <ResultModal
+              key={result.id}
+              proof={result.answer}
+              request={result.request}
+              onClose={() => setSelectedRequest(null)}
+            />
+          )
+        );
+      })()}
 
-      {toast}
+      {(() => {
+        const job = chainJobs.find((item) => Number(item.jobId) === openJobId);
+        return (
+          job && (
+            <JobModal
+              key={job.version}
+              job={job}
+              onClose={() => setOpenJobId(null)}
+              onChanged={async (message, hash) => {
+                notify(message, hash);
+                await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+              }}
+            />
+          )
+        );
+      })()}
+
+      {/* TOAST */}
+      {toast && (
+        <div className="company-toast">
+          <span>✓</span> {toast}
+        </div>
+      )}
+        </>
+      )}
     </main>
   );
 }

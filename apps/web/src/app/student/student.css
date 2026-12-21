@@ -1577,3 +1577,201 @@
     font-size: 9px;
   }
 }
+
+/* Four-step student verification progress */
+
+.student-stepper {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+  margin: 24px 0 32px;
+}
+
+.student-stepper-item {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  color: #85858f;
+}
+
+.student-stepper-number {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid #41414a;
+  border-radius: 50%;
+  background: #17171c;
+  font-size: 13px;
+  font-weight: 700;
+  z-index: 1;
+}
+
+.student-stepper-label {
+  font-size: 12px;
+  text-align: center;
+  line-height: 1.4;
+}
+
+.student-stepper-item.active {
+  color: #ffffff;
+}
+
+.student-stepper-item.active .student-stepper-number {
+  background: #159b68;
+  border-color: #159b68;
+  color: #ffffff;
+}
+
+.student-stepper-item.completed {
+  color: #35c78c;
+}
+
+.student-stepper-item.completed .student-stepper-number {
+  background: #123d2d;
+  border-color: #159b68;
+  color: #35c78c;
+}
+
+.student-stepper-connector {
+  position: absolute;
+  top: 16px;
+  left: calc(50% + 22px);
+  width: calc(100% - 44px);
+  height: 1px;
+  background: #41414a;
+}
+
+.student-stepper-item.completed .student-stepper-connector {
+  background: #159b68;
+}
+
+@media (max-width: 520px) {
+  .student-stepper {
+    gap: 2px;
+    margin: 20px 0 26px;
+  }
+
+  .student-stepper-label {
+    font-size: 10px;
+  }
+
+  .student-stepper-number {
+    width: 30px;
+    height: 30px;
+  }
+
+  .student-stepper-connector {
+    top: 14px;
+    left: calc(50% + 19px);
+    width: calc(100% - 38px);
+  }
+}
+
+.student-consent-warning {
+  margin: 20px 0;
+}
+
+.student-consent-warning p {
+  margin-top: 8px;
+  line-height: 1.6;
+  color: #b5b5c0;
+}
+
+.student-consent-warning.decline {
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+/* Student verification flow */
+
+@media (max-width: 600px) {
+  .student-panel {
+    padding: 18px;
+  }
+
+  .student-credential-details {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+
+  .student-modal-actions {
+    flex-direction: column;
+  }
+
+  .student-modal-actions button {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .student-request-claims {
+    flex-wrap: wrap;
+  }
+
+  .student-stepper-label {
+    max-width: 76px;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* Privacy history page */
+
+.student-history-company {
+  margin-top: 26px;
+}
+
+.student-history-receipt {
+  padding: 20px;
+  margin-bottom: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.student-history-receipt-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.student-history-receipt-top p,
+.student-history-request-id {
+  color: #9696a2;
+  font-size: 12px;
+  margin-top: 7px;
+}
+
+.student-history-request-id {
+  overflow-wrap: anywhere;
+}
+
+.student-history-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 28px;
+}
+
+@media (max-width: 600px) {
+  .student-history-receipt-top {
+    flex-direction: column;
+  }
+
+  .student-history-actions {
+    flex-direction: column;
+  }
+
+  .student-history-actions button {
+    width: 100%;
+    min-height: 44px;
+  }
+}

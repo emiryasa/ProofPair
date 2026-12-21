@@ -1,140 +1,376 @@
 
 "use client";
 
-import { verifyCredential } from "@proofpair/core";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
-import { useToast } from "@/components/toast";
-import { chain, parseCredential } from "@/lib/api";
-import { claimLabels, itemLabel } from "@/lib/claims";
-import { formatDate, shorten } from "@/lib/format";
-import { useAction, useRevoked } from "@/lib/hooks";
-import { clearHistory, getCredentials, getHistory, saveCredential } from "@/lib/student-store";
+import {
+  initializeStudentWallet,
+  isStudentWalletInitialized,
+} from "@/lib/student/wallet";
+import {
+  getStudentCredentials,
+  getStudentHistory,
+  saveStudentCredential,
+} from "@/lib/student/storage";
+import { checkCredential, studentApi } from "@/lib/student/api-adapter";
+import type { PrivacyReceipt, StoredCredential } from "@/lib/student/models";
+import { parseCredential } from "@/lib/api";
+import { itemLabel } from "@/lib/claims";
+import QrScanner from "@/lib/student/components/QrScanner";
 import "./student.css";
 
 type Tab = "overview" | "credentials" | "requests" | "history";
 
+type CredentialView = {
+  id: string;
+  title: string;
+  issuer: string;
+  degree: string;
+  issued: string;
+  status: "Active" | "Revoked" | "Unknown";
+  reference: string;
+};
+
+type Request = {
+  id: string;
+  company: string;
+  recruiter: string;
+  role: string;
+  date: string;
+  claims: string[];
+  status: "Pending" | "Approved" | "Declined" | "Expired";
+  expiresAt: number;
+};
+
+const claimOptions = [
+  { key: "degree_cs", label: "Computer Science degree", sensitive: false },
+  { key: "gpa_gte_7", label: "GPA ≥ 7.0", sensitive: false },
+  { key: "gpa_gte_8", label: "GPA ≥ 8.0", sensitive: false },
+  { key: "active_student", label: "Active student", sensitive: false },
+  { key: "grad_year_2025_2026", label: "Graduation year 2025–2026", sensitive: false },
+  { key: "exact_gpa", label: "Exact GPA", sensitive: true },
+  { key: "full_transcript", label: "Full academic transcript", sensitive: true },
+  { key: "date_of_birth", label: "Date of birth", sensitive: true },
+  { key: "home_address", label: "Home address", sensitive: true },
+];
+
+/** Requests reach the student as a link; the dashboard lists the ones already answered. */
+function receiptToRequest(receipt: PrivacyReceipt): Request {
+  return {
+    id: receipt.requestId,
+    company: receipt.companyName,
+    recruiter: "Verified recruiter",
+    role: receipt.jobTitle,
+    date: new Date(receipt.sharedAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
+    claims: receipt.sharedClaims,
+    status: receipt.sharedClaims.length > 0 ? "Approved" : "Declined",
+    expiresAt: receipt.sharedAt,
+  };
+}
+
+const describeClaims = (stored: StoredCredential) =>
+  stored.credential.claims
+    .filter((claim) => claim.value)
+    .map((claim) => itemLabel(claim.key))
+    .join(", ") || "Academic credential";
+
 export default function StudentPage() {
-  const [activeTab, setActiveTab] = useState<Tab>("overview");
-  const [search, setSearch] = useState("");
-  const [link, setLink] = useState("");
-  const [confirmClear, setConfirmClear] = useState(false);
   const router = useRouter();
-  const queryClient = useQueryClient();
-  const { busy, error, setError, run } = useAction();
-  const { toast, notify } = useToast();
 
-  const credentialsQuery = useQuery({
-    queryKey: ["student", "credentials"],
-    queryFn: async () => {
-      const saved = await getCredentials();
-      // The university's name comes from the registry, so it is missing while offline.
-      const issuers = await Promise.all(saved.map((c) => chain().getIssuerStatus(c.issuer).catch(() => null)));
-      return saved.map((c, i) => {
-        const issuer = issuers[i];
-        return { ...c, issuerName: issuer?.registered ? issuer.name : shorten(c.issuer) };
-      });
-    },
-  });
-  const credentials = credentialsQuery.data ?? [];
-  const { data: history = [] } = useQuery({ queryKey: ["student", "history"], queryFn: getHistory });
-  const revoked = useRevoked(credentials);
-  const statusOf = (credential: (typeof credentials)[number]) =>
-    revoked.isError ? "Unknown" : !revoked.data ? "Checking…" : revoked.data.has(credential.statusId) ? "Revoked" : "Active";
+  const [activeTab, setActiveTab] = useState<Tab>("overview");
 
-  const activeCredentials = credentials.filter((c) => statusOf(c) === "Active").length;
-  const shares = history.filter((entry) => entry.claims.length > 0).length;
+  const [credentials, setCredentials] = useState<CredentialView[]>([]);
+  const [credentialsLoading, setCredentialsLoading] = useState(true);
+  const [credentialError, setCredentialError] = useState("");
+  const requests: Request[] = [];
+  const [history, setHistory] = useState<Request[]>([]);
+  const [search, setSearch] = useState("");
+  const [showSensitive, setShowSensitive] = useState(false);
+  const [showAllClaims, setShowAllClaims] = useState(false);
+  const [toast, setToast] = useState("");
 
-  const matches = (text: string) => text.toLowerCase().includes(search.toLowerCase());
-  const factsOf = (credential: (typeof credentials)[number]) =>
-    credential.claims.filter((c) => c.value).map((c) => c.key);
-  const filteredCredentials = credentials.filter((c) => matches(`${c.issuerName} ${c.statusId}`));
-  const filteredHistory = history.filter((entry) => matches(`${entry.companyName} ${entry.jobTitle}`));
+  const [walletReady, setWalletReady] = useState<boolean | null>(null);
+  const [walletCreating, setWalletCreating] = useState(false);
+  const [walletError, setWalletError] = useState("");
 
-  const openLink = (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    // Only the path is used, so a link to another site can never take the student there.
-    const path = link.match(/\/student\/(?:import|request)\/[0-9a-f]{32}/)?.[0];
-    if (!path) return setError("This is not a ProofPair link.");
-    router.push(path);
+  const [showImportDialog, setShowImportDialog] = useState(false);
+  const [importLink, setImportLink] = useState("");
+  const [importError, setImportError] = useState("");
+  const [showQrScanner, setShowQrScanner] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+
+    async function checkWallet() {
+      try {
+        const initialized = await isStudentWalletInitialized();
+
+        if (mounted) {
+          setWalletReady(initialized);
+        }
+      } catch {
+        if (mounted) {
+          setWalletError("Unable to access your local wallet.");
+          setWalletReady(false);
+        }
+      }
+    }
+
+    void checkWallet();
+
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const handleGetStarted = async () => {
+    setWalletCreating(true);
+    setWalletError("");
+
+    try {
+      await initializeStudentWallet();
+      setWalletReady(true);
+    } catch (error) {
+      setWalletError(
+        error instanceof Error
+          ? error.message
+          : "Wallet initialization failed."
+      );
+    } finally {
+      setWalletCreating(false);
+    }
   };
 
-  const importFile = (file: File) =>
-    run("Checking…", async () => {
-      let data: unknown;
-      try {
-        data = JSON.parse(await file.text());
-      } catch {
-        throw new Error("This is not a ProofPair credential.");
-      }
-      const credential = parseCredential(data);
-      const check = await verifyCredential(credential, chain());
-      if (!check.valid) throw new Error("This credential is not valid or was revoked.");
-      await saveCredential(credential);
-      await queryClient.invalidateQueries({ queryKey: ["student"] });
-      notify("Credential saved to your wallet.");
-    });
+  const openImportDialog = () => {
+    setImportError("");
+    setImportLink("");
+    setShowImportDialog(true);
+  };
 
-  const exportHistory = () => {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(history, null, 2)], { type: "application/json" }));
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = "proofpair-receipts.json";
-    anchor.click();
-    URL.revokeObjectURL(url);
+  const handleQrScan = useCallback(
+    (url: string) => {
+      setShowQrScanner(false);
+      setShowImportDialog(false);
+      router.push(url);
+    },
+    [router]
+  );
+
+  const openQrScanner = () => {
+    setImportError("");
+    setShowImportDialog(false);
+    setShowQrScanner(true);
+  };
+
+  const closeQrScanner = () => {
+    setShowQrScanner(false);
+  };
+
+  const handlePasteLink = () => {
+    setImportError("");
+
+    try {
+      const parsedUrl = new URL(importLink.trim());
+      if (
+        parsedUrl.origin === window.location.origin &&
+        /^\/student\/request\/[^/]+$/.test(parsedUrl.pathname)
+      ) {
+        setShowImportDialog(false);
+        router.push(parsedUrl.pathname);
+        return;
+      }
+
+      if (parsedUrl.origin !== window.location.origin) {
+        setImportError("Please enter a valid ProofPair import link.");
+        return;
+      }
+
+      const match = parsedUrl.pathname.match(
+        /^\/student\/import\/([^/]+)$/
+      );
+
+      if (!match) {
+        setImportError("This link is not a valid credential import link.");
+        return;
+      }
+
+      setShowImportDialog(false);
+      router.push(match[0]);
+    } catch {
+      setImportError("Enter a valid credential import URL.");
+    }
+  };
+
+  const handleCredentialFile = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+
+    if (!file) return;
+
+    setImportError("");
+
+    try {
+      if (!file.name.toLowerCase().endsWith(".json")) {
+        throw new Error("Please select a JSON file.");
+      }
+
+      if (file.size > 1024 * 1024) {
+        throw new Error("Credential file must be smaller than 1 MB.");
+      }
+
+      const parsed = parseCredential(JSON.parse(await file.text()));
+      await saveStudentCredential(await checkCredential(parsed));
+      await loadCredentials();
+
+      setShowImportDialog(false);
+      notify("Credential saved.");
+    } catch (error) {
+      setImportError(
+        error instanceof Error
+          ? error.message
+          : "Unable to import credential."
+      );
+    } finally {
+      event.target.value = "";
+    }
+  };
+
+  const loadCredentials = useCallback(async () => {
+    setCredentialsLoading(true);
+    setCredentialError("");
+    try {
+      const storedCredentials = await getStudentCredentials();
+      setCredentials(
+        await Promise.all(
+          storedCredentials.map(async (stored: StoredCredential) => {
+            let status: CredentialView["status"] = "Unknown";
+            try {
+              status = (await studentApi.isRevoked(stored)) ? "Revoked" : "Active";
+            } catch {
+              // The chain could not be read; show it as unknown rather than valid.
+            }
+            return {
+              id: stored.id,
+              title: "Academic Credential",
+              issuer: stored.universityName,
+              degree: describeClaims(stored),
+              issued: new Date(stored.issuedAt).toLocaleDateString(),
+              status,
+              reference: stored.credential.statusId,
+            };
+          })
+        )
+      );
+      setHistory((await getStudentHistory()).map(receiptToRequest));
+    } catch {
+      setCredentialError("Unable to load credentials from your local wallet.");
+    } finally {
+      setCredentialsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCredentials();
+  }, [loadCredentials]);
+
+  const isRequestExpired = (request: Request) =>
+    request.status === "Pending" && Date.now() >= request.expiresAt;
+
+  const activeCredentials = credentials.filter(
+    (credential) => credential.status === "Active"
+  ).length;
+
+  const pendingRequests = requests.filter(
+    (request) =>
+      request.status === "Pending" && !isRequestExpired(request)
+  ).length;
+
+  const approvedShares = history.filter(
+    (request) => request.status === "Approved"
+  ).length;
+
+  const getClaim = (key: string) =>
+    claimOptions.find((claim) => claim.key === key);
+
+  const getClaimLabel = (key: string) =>
+    getClaim(key)?.label ?? key;
+
+  const isSensitive = (key: string) =>
+    getClaim(key)?.sensitive ?? true;
+
+  const filteredCredentials = useMemo(
+    () =>
+      credentials.filter((credential) =>
+        `${credential.title} ${credential.issuer} ${credential.id}`
+          .toLowerCase()
+          .includes(search.toLowerCase())
+      ),
+    [credentials, search]
+  );
+
+  const filteredRequests = useMemo(
+    () =>
+      requests.filter((request) =>
+        `${request.id} ${request.company} ${request.role}`
+          .toLowerCase()
+          .includes(search.toLowerCase())
+      ),
+    [requests, search]
+  );
+
+  const filteredHistory = useMemo(
+    () =>
+      history.filter((request) =>
+        `${request.id} ${request.company} ${request.role}`
+          .toLowerCase()
+          .includes(search.toLowerCase())
+      ),
+    [history, search]
+  );
+
+  const notify = (message: string) => {
+    setToast(message);
+    window.setTimeout(() => setToast(""), 3000);
   };
 
   const statusClass = (status: string) => {
     switch (status) {
       case "Active":
-      case "Shared":
+      case "Approved":
         return "student-status-active";
+      case "Pending":
+      case "Unknown":
+        return "student-status-pending";
+      case "Expired":
+        return "student-status-declined";
       case "Declined":
       case "Revoked":
         return "student-status-declined";
       default:
-        return "student-status-pending";
+        return "";
     }
   };
 
-  const openLinkForm = (
-    <form onSubmit={openLink} className="flex flex-col gap-3">
-      <label htmlFor="link" className="text-xs text-neutral-300">
-        Scan the QR code with your phone camera, or paste the link here.
-      </label>
-      <div className="student-search w-full!">
-        <input
-          id="link"
-          placeholder="https://…/student/request/…"
-          value={link}
-          onChange={(e) => setLink(e.target.value)}
-        />
-      </div>
-      <button type="submit" className="student-approve-button">
-        Open link →
-      </button>
-      {error && <p role="alert" className="text-xs text-red-300">{error}</p>}
-    </form>
-  );
+  const requestCount = (request: Request) =>
+    request.claims.length;
 
   return (
     <main className="student-dashboard">
 
       {/* SIDEBAR */}
       <aside className="student-sidebar">
-        <Link href="/" className="student-brand">
+        <a href="/" className="student-brand">
           <span className="student-brand-icon">◇</span>
           ProofPair
-        </Link>
+        </a>
 
         <div className="student-side-label">STUDENT WORKSPACE</div>
 
         {[
           { id: "overview", icon: "◫", label: "Overview" },
           { id: "credentials", icon: "▤", label: "My Credentials" },
-          { id: "requests", icon: "⇄", label: "Open a Request" },
+          { id: "requests", icon: "⇄", label: "Verification Requests" },
           { id: "history", icon: "◷", label: "Sharing History" },
         ].map((item) => (
           <button
@@ -145,12 +381,16 @@ export default function StudentPage() {
             onClick={() => {
               setActiveTab(item.id as Tab);
               setSearch("");
-              setError("");
             }}
           >
             <span>{item.icon}</span>
             {item.label}
 
+            {item.id === "requests" && pendingRequests > 0 && (
+              <span className="student-nav-count">
+                {pendingRequests}
+              </span>
+            )}
           </button>
         ))}
 
@@ -168,9 +408,9 @@ export default function StudentPage() {
           </div>
 
           <div className="student-profile">
-            <div className="student-avatar">S</div>
+            <div className="student-avatar">OP</div>
             <div>
-              <strong>Student wallet</strong>
+              <strong>Student Account</strong>
               <p>Stored in this browser</p>
             </div>
             <span className="student-profile-menu">•••</span>
@@ -195,7 +435,7 @@ export default function StudentPage() {
             </span>
 
             <div className="student-wallet">
-              <span /> No crypto wallet needed
+              <span /> Local wallet · No account needed
             </div>
           </div>
         </header>
@@ -220,6 +460,37 @@ export default function StudentPage() {
             </div>
           </section>
 
+          {walletReady === false && (
+            <section className="student-panel" style={{ marginBottom: 24 }}>
+              <div className="student-panel-heading">
+                <div>
+                  <h3>Set up your private student wallet</h3>
+                  <p>
+                    Your wallet lives only in this browser. Clearing browser
+                    data deletes it.
+                  </p>
+                </div>
+                <span className="student-privacy-badge">
+                  Local storage
+                </span>
+              </div>
+
+              {walletError && (
+                <p role="alert" className="student-demo-note">
+                  {walletError}
+                </p>
+              )}
+
+              <button
+                className="student-approve-button"
+                onClick={handleGetStarted}
+                disabled={walletCreating}
+              >
+                {walletCreating ? "Creating wallet..." : "Get started →"}
+              </button>
+            </section>
+          )}
+
           {/* STATS */}
           <section className="student-stats">
 
@@ -243,11 +514,11 @@ export default function StudentPage() {
 
             <div className="student-stat-card">
               <div className="student-stat-top">
-                <span>Declined requests</span>
-                <span className="student-stat-icon amber">×</span>
+                <span>Pending requests</span>
+                <span className="student-stat-icon amber">◷</span>
               </div>
-              <strong>{history.length - shares}</strong>
-              <p>Nothing was shared</p>
+              <strong>{pendingRequests}</strong>
+              <p>Awaiting your consent</p>
             </div>
 
             <div className="student-stat-card">
@@ -255,8 +526,8 @@ export default function StudentPage() {
                 <span>Approved shares</span>
                 <span className="student-stat-icon blue">⇄</span>
               </div>
-              <strong>{shares}</strong>
-              <p>Proofs you sent</p>
+              <strong>{approvedShares}</strong>
+              <p>Previously approved requests</p>
             </div>
           </section>
 
@@ -268,7 +539,7 @@ export default function StudentPage() {
               <p>
                 Recruiters can request eligibility proofs, but you decide
                 whether to share them. Your exact GPA, transcripts and personal
-                details are never part of a proof.
+                details remain protected unless explicitly authorized.
               </p>
             </div>
             <span className="student-banner-status">PROTECTED</span>
@@ -283,7 +554,7 @@ export default function StudentPage() {
                   : activeTab === "credentials"
                     ? "My credentials"
                     : activeTab === "requests"
-                      ? "Open a request"
+                      ? "Verification requests"
                       : "Sharing history"}
               </h2>
 
@@ -293,12 +564,12 @@ export default function StudentPage() {
                   : activeTab === "credentials"
                     ? "Academic credentials issued by your university."
                     : activeTab === "requests"
-                      ? "Every request is checked before you can share anything."
-                      : "What you shared, with whom, and what you declined."}
+                      ? "Review recruiter requests before sharing any information."
+                      : "Review your previous consent decisions."}
               </p>
             </div>
 
-            {(activeTab === "credentials" || activeTab === "history") && (
+            {activeTab !== "overview" && (
               <div className="student-search">
                 <span>⌕</span>
                 <input
@@ -329,38 +600,60 @@ export default function StudentPage() {
                 {credentials.slice(0, 3).map((credential) => (
                   <div
                     className="student-mini-credential"
-                    key={credential.statusId}
+                    key={credential.id}
                   >
                     <div className="student-credential-icon">▤</div>
 
                     <div className="student-mini-info">
-                      <strong>{credential.issuerName}</strong>
-                      <p>{factsOf(credential).length} provable facts</p>
+                      <strong>{credential.title}</strong>
+                      <p>{credential.issuer}</p>
                     </div>
 
-                    <span className={`student-status ${statusClass(statusOf(credential))}`}>
-                      {statusOf(credential)}
+                    <span className={`student-status ${statusClass(credential.status)}`}>
+                      {credential.status}
                     </span>
                   </div>
                 ))}
-
-                {credentials.length === 0 && (
-                  <div className="student-empty-small">
-                    {credentialsQuery.isPending
-                      ? "Loading…"
-                      : "No credentials yet. Ask your university for one."}
-                  </div>
-                )}
               </div>
 
               <div className="student-panel">
                 <div className="student-panel-heading">
                   <div>
-                    <h3>Open a link</h3>
-                    <p>From your university or a recruiter.</p>
+                    <h3>Incoming requests</h3>
+                    <p>Recruiters requesting your proofs.</p>
                   </div>
+
+                  <button onClick={() => setActiveTab("requests")}>
+                    View all →
+                  </button>
                 </div>
-                {openLinkForm}
+
+                {requests.slice(0, 3).map((request) => (
+                  <div className="student-mini-request" key={request.id}>
+                    <div className="student-company-avatar">
+                      {request.company.charAt(0)}
+                    </div>
+
+                    <div className="student-mini-info">
+                      <strong>{request.company}</strong>
+                      <p>{request.role}</p>
+                    </div>
+
+                    <span
+                      className={`student-status ${statusClass(
+                        isRequestExpired(request) ? "Expired" : request.status
+                      )}`}
+                    >
+                      {isRequestExpired(request) ? "Expired" : request.status}
+                    </span>
+                  </div>
+                ))}
+
+                {requests.length === 0 && (
+                  <div className="student-empty-small">
+                    No pending verification requests.
+                  </div>
+                )}
               </div>
 
               <div className="student-panel student-firewall-panel">
@@ -407,26 +700,26 @@ export default function StudentPage() {
                     <p>Your recent sharing decisions.</p>
                   </div>
 
-                  <button onClick={() => setActiveTab("history")}>
+                  <button onClick={() => router.push("/student/history")}>
                     History →
                   </button>
                 </div>
 
                 {history.slice(0, 3).map((item) => (
-                  <div className="student-activity-item" key={item.requestId}>
+                  <div className="student-activity-item" key={item.id}>
                     <span
                       className={
-                        item.claims.length > 0
+                        item.status === "Approved"
                           ? "student-activity-check"
                           : "student-activity-cross"
                       }
                     >
-                      {item.claims.length > 0 ? "✓" : "×"}
+                      {item.status === "Approved" ? "✓" : "×"}
                     </span>
                     <div>
-                      <strong>{item.companyName}</strong>
+                      <strong>{item.company}</strong>
                       <p>
-                        {item.claims.length > 0 ? "Shared" : "Declined"} · {formatDate(item.at)}
+                        {item.status} · {item.date}
                       </p>
                     </div>
                   </div>
@@ -453,35 +746,65 @@ export default function StudentPage() {
                   </p>
                 </div>
 
-                <label className="student-approve-button flex cursor-pointer items-center focus-within:outline-2">
-                  {busy || "Import .json"}
-                  <input
-                    type="file"
-                    accept="application/json,.json"
-                    className="sr-only"
-                    disabled={!!busy}
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = "";
-                      if (file) importFile(file);
-                    }}
-                  />
-                </label>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 10,
+                  }}
+                >
+                  <span className="student-vault-badge">
+                    ♧ Private vault
+                  </span>
+                  <button
+                    type="button"
+                    className="student-approve-button"
+                    onClick={openImportDialog}
+                  >
+                    + Import credential
+                  </button>
+                </div>
               </div>
 
-              {error && <p role="alert" className="mb-4! text-xs text-red-300">{error}</p>}
+              {credentialsLoading && (
+                <div className="student-empty">
+                  Loading your local credentials...
+                </div>
+              )}
 
-              <div className="student-credential-grid">
+              {credentialError && (
+                <div className="student-empty" role="alert">
+                  {credentialError}
+                </div>
+              )}
+
+              {!credentialsLoading && credentials.length === 0 && (
+                <div className="student-empty">
+                  <span>▤</span>
+                  <h3>No credentials yet</h3>
+                  <p>Ask your university for one.</p>
+                </div>
+              )}
+
+              <div
+                className="student-credential-grid"
+                style={{
+                  display:
+                    credentialsLoading || credentials.length === 0
+                      ? "none"
+                      : undefined,
+                }}
+              >
                 {filteredCredentials.map((credential) => (
                   <article
                     className="student-credential-card"
-                    key={credential.statusId}
+                    key={credential.id}
                   >
                     <div className="student-card-top">
                       <div className="student-credential-icon large">▤</div>
 
-                      <span className={`student-status ${statusClass(statusOf(credential))}`}>
-                        {statusOf(credential)}
+                      <span className={`student-status ${statusClass(credential.status)}`}>
+                        {credential.status}
                       </span>
                     </div>
 
@@ -489,24 +812,34 @@ export default function StudentPage() {
                       ACADEMIC CREDENTIAL
                     </div>
 
-                    <h3>{credential.issuerName}</h3>
-                    <p>{claimLabels(factsOf(credential))}</p>
+                    <h3>{credential.title}</h3>
+                    <p>{credential.issuer}</p>
 
                     <div className="student-credential-details">
                       <div>
-                        <span>Provable facts</span>
-                        <strong>{factsOf(credential).length}</strong>
+                        <span>Degree / Type</span>
+                        <strong>{credential.degree}</strong>
                       </div>
                       <div>
                         <span>Issued on</span>
-                        <strong>{formatDate(credential.issuedAt)}</strong>
+                        <strong>{credential.issued}</strong>
                       </div>
                       <div>
-                        <span>Status ID</span>
-                        <strong>{shorten(credential.statusId)}</strong>
+                        <span>Credential ID</span>
+                        <strong>{credential.id}</strong>
                       </div>
                     </div>
 
+                    <div className="student-card-footer">
+                      <span>Reference: {credential.reference}</span>
+                      <button
+                        onClick={() =>
+                          notify(`Credential ${credential.reference.slice(0, 10)}… · ${credential.degree}`)
+                        }
+                      >
+                        Details →
+                      </button>
+                    </div>
                   </article>
                 ))}
               </div>
@@ -515,7 +848,7 @@ export default function StudentPage() {
                 <div className="student-empty">
                   <span>▤</span>
                   <h3>No credentials found</h3>
-                  <p>Ask your university for a credential link or file.</p>
+                  <p>Try changing your search.</p>
                 </div>
               )}
             </section>
@@ -523,7 +856,125 @@ export default function StudentPage() {
 
           {/* REQUESTS */}
           {activeTab === "requests" && (
-            <section className="student-list-panel">{openLinkForm}</section>
+            <section className="student-list-panel">
+              <div className="student-list-heading">
+                <div>
+                  <h3>Incoming verification requests</h3>
+                  <p>
+                    Check the recruiter and requested information before
+                    approving.
+                  </p>
+                </div>
+                <span className="student-request-count">
+                  {pendingRequests} pending
+                </span>
+              </div>
+
+              <div className="student-request-list">
+                {filteredRequests.map((request) => (
+                  <article className="student-request-card" key={request.id}>
+                    <div className="student-request-top">
+                      <div className="student-company-avatar large">
+                        {request.company.charAt(0)}
+                      </div>
+
+                      <div className="student-request-company">
+                        <h3>{request.company}</h3>
+                        <p>{request.recruiter} · Recruiter</p>
+                      </div>
+
+                      <span
+                        className={`student-status ${statusClass(
+                          isRequestExpired(request)
+                            ? "Expired"
+                            : request.status
+                        )}`}
+                      >
+                        {isRequestExpired(request)
+                          ? "Expired"
+                          : request.status}
+                      </span>
+                    </div>
+
+                    <div className="student-request-meta">
+                      <div>
+                        <span>JOB POSITION</span>
+                        <strong>{request.role}</strong>
+                      </div>
+                      <div>
+                        <span>REQUEST ID</span>
+                        <strong>{request.id}</strong>
+                      </div>
+                      <div>
+                        <span>REQUESTED ON</span>
+                        <strong>{request.date}</strong>
+                      </div>
+                    </div>
+
+                    <div className="student-request-divider" />
+
+                    <div className="student-request-claims-heading">
+                      <strong>Information requested</strong>
+                      <span>{requestCount(request)} claims</span>
+                    </div>
+
+                    <div className="student-request-claims">
+                      {request.claims.map((claim) => (
+                        <span
+                          key={claim}
+                          className={
+                            isSensitive(claim)
+                              ? "student-sensitive-claim"
+                              : "student-normal-claim"
+                          }
+                        >
+                          {isSensitive(claim) ? "⚠" : "✓"} {getClaimLabel(claim)}
+                        </span>
+                      ))}
+                    </div>
+
+                    <div className="student-request-footer">
+                      <span>
+                        <span className="student-security-dot" />
+                        {isRequestExpired(request)
+                          ? "This request has expired"
+                          : "Your approval is required"}
+                      </span>
+
+                      <div>
+                        <button
+                          className="student-review-button"
+                          onClick={() => router.push(`/student/request/${request.id}`)}
+                        >
+                          Review details
+                        </button>
+
+                        <button
+                          className="student-approve-button"
+                          disabled={isRequestExpired(request)}
+                          onClick={() => router.push(`/student/request/${request.id}`)}
+                        >
+                          {isRequestExpired(request)
+                            ? "Request expired"
+                            : "Review & consent →"}
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+
+                {filteredRequests.length === 0 && (
+                  <div className="student-empty">
+                    <span>✓</span>
+                    <h3>You&apos;re all caught up</h3>
+                    <p>
+                      Requests arrive as a link or QR code from the recruiter.
+                      Open it, or paste it under &quot;Import credential&quot;.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </section>
           )}
 
           {/* HISTORY */}
@@ -537,28 +988,16 @@ export default function StudentPage() {
                   </p>
                 </div>
 
-                <div className="flex gap-2">
-                  <button
-                    className="student-review-button"
-                    onClick={exportHistory}
-                    disabled={history.length === 0}
-                  >
-                    Export receipts (.json)
-                  </button>
-                  <button
-                    className="student-decline-button"
-                    onClick={() => setConfirmClear(true)}
-                    disabled={history.length === 0}
-                  >
-                    Clear history
-                  </button>
-                </div>
+                <span className="student-vault-badge">
+                  Private activity log
+                </span>
               </div>
 
               <div className="student-table-wrap">
                 <table className="student-table">
                   <thead>
                     <tr>
+                      <th>REQUEST ID</th>
                       <th>COMPANY</th>
                       <th>JOB ROLE</th>
                       <th>CLAIMS</th>
@@ -569,16 +1008,15 @@ export default function StudentPage() {
 
                   <tbody>
                     {filteredHistory.map((item) => (
-                      <tr key={item.requestId}>
-                        <td><strong>{item.companyName}</strong></td>
-                        <td>{item.jobTitle}</td>
-                        <td>{item.claims.map(itemLabel).join(", ") || "None"}</td>
-                        <td>{formatDate(item.at)}</td>
+                      <tr key={item.id}>
+                        <td><code>{item.id}</code></td>
+                        <td><strong>{item.company}</strong></td>
+                        <td>{item.role}</td>
+                        <td>{item.claims.length} items</td>
+                        <td>{item.date}</td>
                         <td>
-                          <span
-                            className={`student-status ${statusClass(item.claims.length > 0 ? "Shared" : "Declined")}`}
-                          >
-                            {item.claims.length > 0 ? "Shared" : "Declined"}
+                          <span className={`student-status ${statusClass(item.status)}`}>
+                            {item.status}
                           </span>
                         </td>
                       </tr>
@@ -597,6 +1035,29 @@ export default function StudentPage() {
             </section>
           )}
 
+          <button
+            type="button"
+            onClick={openQrScanner}
+            style={{
+              position: "sticky",
+              bottom: 16,
+              zIndex: 10,
+              width: "100%",
+              minHeight: 54,
+              marginTop: 24,
+              border: "none",
+              borderRadius: 12,
+              background: "#16a36a",
+              color: "#ffffff",
+              fontSize: 15,
+              fontWeight: 700,
+              cursor: "pointer",
+              boxShadow: "0 8px 24px rgba(0,0,0,0.25)",
+            }}
+          >
+            Scan recruiter request →
+          </button>
+
           <footer className="student-footer">
             <span>ProofPair · Student Wallet</span>
             <span>Your credentials. Your privacy. Your choice.</span>
@@ -604,38 +1065,119 @@ export default function StudentPage() {
         </div>
       </div>
 
-      {confirmClear && (
-        <div className="student-modal-overlay">
-          <div className="student-modal" role="dialog" aria-modal="true" aria-label="Clear history">
+      {showImportDialog && (
+        <div
+          className="student-modal-overlay"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setShowImportDialog(false);
+            }
+          }}
+        >
+          <div
+            className="student-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="import-dialog-title"
+          >
             <div className="student-modal-heading">
               <div>
-                <h2>Clear your history?</h2>
+                <span className="student-modal-overline">
+                  STUDENT WALLET
+                </span>
+
+                <h2 id="import-dialog-title">
+                  Import credential
+                </h2>
+
                 <p>
-                  This deletes your local history. Future warnings will not know
-                  what you shared before.
+                  Choose how you want to receive your university credential.
                 </p>
               </div>
-            </div>
-            <div className="student-modal-actions">
-              <button className="student-review-button" onClick={() => setConfirmClear(false)}>
-                Cancel
-              </button>
+
               <button
-                className="student-confirm-decline"
-                onClick={async () => {
-                  await clearHistory();
-                  await queryClient.invalidateQueries({ queryKey: ["student", "history"] });
-                  setConfirmClear(false);
-                }}
+                className="student-close"
+                onClick={() => setShowImportDialog(false)}
+                aria-label="Close import dialog"
               >
-                Clear history
+                ×
               </button>
             </div>
+
+            <div className="student-review-section">
+              <button
+                className="student-review-button"
+                onClick={openQrScanner}
+              >
+                Scan QR code →
+              </button>
+
+              <div style={{ marginTop: 16 }}>
+                <label htmlFor="credential-import-link">
+                  Paste credential link
+                </label>
+
+                <input
+                  id="credential-import-link"
+                  type="url"
+                  value={importLink}
+                  onChange={(event) => {
+                    setImportLink(event.target.value);
+                    setImportError("");
+                  }}
+                  placeholder="https://your-proofpair-domain/student/import/..."
+                />
+
+                <button
+                  className="student-approve-button"
+                  onClick={handlePasteLink}
+                  disabled={!importLink.trim()}
+                >
+                  Continue with link
+                </button>
+              </div>
+
+              <div style={{ marginTop: 20 }}>
+                <label htmlFor="credential-json">
+                  Upload credential JSON
+                </label>
+
+                <input
+                  id="credential-json"
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleCredentialFile}
+                />
+              </div>
+
+              {importError && (
+                <p role="alert" className="student-demo-note">
+                  {importError}
+                </p>
+              )}
+            </div>
+
+            <p className="student-demo-note">
+              Only save credentials issued by a trusted university.
+            </p>
           </div>
         </div>
       )}
 
-      {toast}
+      {showQrScanner && (
+        <QrScanner
+          onScan={handleQrScan}
+          onClose={closeQrScanner}
+        />
+      )}
+
+      {/* TOAST */}
+      {toast && (
+        <div className="student-toast">
+          <span>✓</span>
+          {toast}
+        </div>
+      )}
     </main>
   );
 }

@@ -1,18 +1,14 @@
-
 "use client";
 
-import { deriveClaims, type ClaimKey, type Credential } from "@proofpair/core";
-import Link from "next/link";
+import { CHAIN_ID, deriveClaims, type ClaimKey, type Credential } from "@proofpair/core";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { QRCodeSVG } from "qrcode.react";
 import type { Address, Hex } from "viem";
-import { useConnection } from "wagmi";
-import { ConnectWallet } from "@/components/connect-wallet";
-import { QrShare } from "@/components/qr-share";
-import { useToast } from "@/components/toast";
+import { useConnect, useConnection, useConnectors, useDisconnect, useSwitchChain } from "wagmi";
 import { issue, revokeCredential, shareCredential } from "@/lib/api";
 import { itemLabel } from "@/lib/claims";
-import { errorMessage, formatDate } from "@/lib/format";
+import { errorMessage, formatDate, shorten } from "@/lib/format";
 import { useAction, useIssuer, useRevoked, useStoredList } from "@/lib/hooks";
 import "./university.css";
 
@@ -27,9 +23,246 @@ type IssuedRecord = {
   issuedAt: number;
 };
 
+type TransactionState = "idle" | "loading" | "success" | "error";
+
+type CredentialQRProps = {
+  importUrl: string;
+  studentRef: string;
+};
+
+function CredentialQR({
+  importUrl,
+  studentRef,
+}: CredentialQRProps) {
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState("");
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(importUrl);
+      setCopyError("");
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+      setCopyError("Unable to copy. Please copy the link manually.");
+    }
+  };
+
+  return (
+    <section className="uni-qr-card">
+      <div className="uni-qr-heading">
+        <div>
+          <span className="uni-qr-eyebrow">CREDENTIAL DELIVERY</span>
+          <h3>Share with student</h3>
+          <p>Scan the QR code to open the credential import page.</p>
+        </div>
+
+        <span className="uni-qr-icon">⌗</span>
+      </div>
+
+      <div className="uni-qr-content">
+        <div className="uni-qr-image">
+          <QRCodeSVG
+            value={importUrl}
+            size={190}
+            level="H"
+            includeMargin
+            bgColor="#ffffff"
+            fgColor="#111827"
+          />
+        </div>
+
+        <div className="uni-qr-information">
+          <span className="uni-qr-label">STUDENT REFERENCE</span>
+          <strong>{studentRef}</strong>
+
+          <span className="uni-qr-label">IMPORT LINK</span>
+
+          <div className="uni-qr-link">
+            <code>{importUrl}</code>
+          </div>
+
+          <button
+            type="button"
+            className="uni-qr-copy"
+            onClick={handleCopy}
+          >
+            {copied ? "✓ Link copied" : "Copy import link"}
+          </button>
+          <span className="uni-qr-copy-error" role="status" aria-live="polite">
+            {copyError}
+          </span>
+
+          <p className="uni-qr-expiry">
+            <span /> The link works once and expires in 10 minutes.
+          </p>
+        </div>
+      </div>
+
+      <div className="uni-qr-footer">
+        <span>◇</span>
+        <p>ProofPair · Secure credential sharing</p>
+      </div>
+    </section>
+  );
+}
+
+type TransactionStatusProps = {
+  state: TransactionState;
+  step: string;
+  error: string;
+  hash: string;
+  onRetry: () => void;
+  onClose: () => void;
+};
+
+function TransactionStatus({
+  state,
+  step,
+  error,
+  hash,
+  onRetry,
+  onClose,
+}: TransactionStatusProps) {
+  const [copyError, setCopyError] = useState("");
+
+  if (state === "idle") return null;
+
+  const handleCopyHash = async () => {
+    try {
+      await navigator.clipboard.writeText(hash);
+      setCopyError("");
+    } catch {
+      setCopyError("Unable to copy the transaction hash.");
+    }
+  };
+
+  return (
+    <div className="uni-transaction-overlay">
+      <section
+        className="uni-transaction-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-live="polite"
+      >
+        {state === "loading" && (
+          <>
+            <div className="uni-transaction-spinner" />
+            <h2>Transaction in progress</h2>
+            <p>{step}</p>
+            <div className="uni-transaction-progress">
+              <span />
+            </div>
+            <small>
+              Please keep this window open while the transaction is processed.
+            </small>
+          </>
+        )}
+
+        {state === "success" && (
+          <>
+            <div className="uni-transaction-success-icon">✓</div>
+            <h2>Transaction confirmed</h2>
+            <p>The credential is revoked onchain. Every proof made from it now fails verification.</p>
+
+            {hash && (
+              <div className="uni-transaction-hash">
+                <span>Transaction hash</span>
+                <code>{hash}</code>
+                <button type="button" onClick={handleCopyHash}>
+                  Copy hash
+                </button>
+                {copyError && <small role="status">{copyError}</small>}
+                <a
+                  href={`https://sepolia.basescan.org/tx/${hash}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  View on BaseScan ↗
+                </a>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="uni-transaction-primary"
+              onClick={onClose}
+            >
+              Continue
+            </button>
+          </>
+        )}
+
+        {state === "error" && (
+          <>
+            <div className="uni-transaction-error-icon">!</div>
+            <h2>Transaction failed</h2>
+            <p>{error}</p>
+            <div className="uni-transaction-error-actions">
+              <button type="button" onClick={onRetry}>
+                Try again
+              </button>
+              <button
+                type="button"
+                className="uni-transaction-secondary"
+                onClick={onClose}
+              >
+                Close
+              </button>
+            </div>
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+type EmptyStateProps = {
+  icon: string;
+  title: string;
+  description: string;
+  actionLabel?: string;
+  onAction?: () => void;
+};
+
+function UniversityEmptyState({
+  icon,
+  title,
+  description,
+  actionLabel,
+  onAction,
+}: EmptyStateProps) {
+  return (
+    <section
+      className="uni-empty-state"
+      role="status"
+      aria-live="polite"
+    >
+      <div className="uni-empty-icon" aria-hidden="true">
+        {icon}
+      </div>
+
+      <h3>{title}</h3>
+
+      <p>{description}</p>
+
+      {actionLabel && onAction && (
+        <button type="button" onClick={onAction}>
+          {actionLabel}
+        </button>
+      )}
+    </section>
+  );
+}
+
 export default function UniversityPage() {
   const [activeTab, setActiveTab] = useState<Tab>("issue");
-  const { address } = useConnection();
+  const { address, chainId } = useConnection();
+  const connectors = useConnectors();
+  const connect = useConnect();
+  const disconnect = useDisconnect();
+  const switchChain = useSwitchChain();
   const issuer = useIssuer(address);
   const isUniversity = issuer.data?.registered === true && issuer.data.kind === "university";
   const queryClient = useQueryClient();
@@ -40,8 +273,8 @@ export default function UniversityPage() {
   const isRevoked = (statusId: Hex) => revoked.data?.has(statusId) ?? false;
 
   const issuing = useAction();
-  const revoking = useAction();
-  const { toast, notify } = useToast();
+  const error = issuing.error;
+  const setError = issuing.setError;
 
   const [studentRef, setStudentRef] = useState("");
   const [degree, setDegree] = useState("Computer Science");
@@ -49,15 +282,27 @@ export default function UniversityPage() {
   const [gradYear, setGradYear] = useState("2027");
   const [activeStudent, setActiveStudent] = useState(true);
 
-  const [issued, setIssued] = useState<{ credential: Credential; linkId: string } | null>(null);
+  const [issued, setIssued] = useState<{
+    credential: Credential;
+    linkId: string;
+    studentRef: string;
+    degree: string;
+    gradYear: string;
+  } | null>(null);
+  const [transactionState, setTransactionState] = useState<TransactionState>("idle");
+  const [transactionHash, setTransactionHash] = useState("");
+  const [transactionError, setTransactionError] = useState("");
+  const [transactionStep, setTransactionStep] = useState("Confirm in your wallet");
   const [search, setSearch] = useState("");
   const [showConfirm, setShowConfirm] = useState<Hex | null>(null);
+  const [revoking, setRevoking] = useState<Hex | null>(null);
 
   const numericGpa = Number(gpa);
-
   const gpaIsValid = gpa !== "" && numericGpa >= 0 && numericGpa <= 10;
   const facts = { degree, gpa: numericGpa, gradYear: Number(gradYear), activeStudent };
-  const claims = Object.entries(deriveClaims(gpaIsValid ? facts : { ...facts, gpa: 0 })) as [ClaimKey, boolean][];
+  const claims = (Object.entries(deriveClaims(gpaIsValid ? facts : { ...facts, gpa: 0 })) as [ClaimKey, boolean][]).map(
+    ([key, allowed]) => ({ label: itemLabel(key), allowed }),
+  );
 
   const filteredCredentials = credentials.filter((item) =>
     `${item.studentRef} ${item.statusId} ${item.degree}`
@@ -68,8 +313,8 @@ export default function UniversityPage() {
   const handleIssue = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!address) return;
-    if (!studentRef.trim()) return issuing.setError("Please enter a student reference.");
-    if (!gpaIsValid) return issuing.setError("GPA must be between 0.00 and 10.00.");
+    if (!studentRef.trim()) return setError("Please enter a student reference.");
+    if (!gpaIsValid) return setError("GPA must be between 0.00 and 10.00.");
 
     issuing.run("Confirm in wallet…", async () => {
       const credential = await issue(address, facts);
@@ -85,52 +330,164 @@ export default function UniversityPage() {
       ]);
       // The credential is signed by now: if the relay is down, the download still works.
       const linkId = await shareCredential(credential).catch(() => "");
-      setIssued({ credential, linkId });
+      setIssued({ credential, linkId, studentRef: studentRef.trim(), degree, gradYear });
     });
   };
 
-  const handleRevoke = (statusId: Hex) =>
-    revoking.run("Confirm in wallet…", async (setLabel) => {
-      let hash: Hex | undefined;
-      await revokeCredential(statusId, (sent) => {
-        hash = sent;
-        setLabel("Waiting for confirmation…");
-      });
-      setShowConfirm(null);
-      notify("Credential revoked.", hash);
-      await queryClient.invalidateQueries({ queryKey: ["revoked"] });
-    });
+  const getImportLink = () => (issued?.linkId ? `${window.location.origin}/student/import/${issued.linkId}` : "");
 
-  const download = (credential: Credential) => {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(credential, null, 2)], { type: "application/json" }));
+  const handleCopy = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setError("");
+    } catch {
+      setError("Unable to copy. Please copy the value manually.");
+    }
+  };
+
+  const handleDownloadCredential = () => {
+    if (!issued) return;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(issued.credential, null, 2)], { type: "application/json" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = `credential-${credential.statusId.slice(2, 10)}.json`;
+    link.download = `credential-${issued.credential.statusId.slice(2, 10)}.json`;
     link.click();
     URL.revokeObjectURL(url);
   };
 
+  const handleSendToStudent = async () => {
+    const link = getImportLink();
+    if (!link) return;
+
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: "Your ProofPair credential",
+          text: "Open this link to import your credential.",
+          url: link,
+        });
+      } catch (error) {
+        if ((error as Error).name !== "AbortError") {
+          await handleCopy(link);
+        }
+      }
+    } else {
+      await handleCopy(link);
+    }
+  };
+
+  const handleRevoke = async (statusId: Hex) => {
+    setShowConfirm(null);
+    setRevoking(statusId);
+    setTransactionState("loading");
+    setTransactionError("");
+    setTransactionHash("");
+    setTransactionStep("Confirm the transaction in your wallet");
+    try {
+      await revokeCredential(statusId, (hash) => {
+        setTransactionHash(hash);
+        setTransactionStep("Waiting for the transaction to be confirmed");
+      });
+      await queryClient.invalidateQueries({ queryKey: ["revoked"] });
+      setTransactionState("success");
+    } catch (e) {
+      setTransactionError(errorMessage(e));
+      setTransactionState("error");
+    }
+  };
+
   const revokedCount = credentials.filter((item) => isRevoked(item.statusId)).length;
   const activeCount = credentials.length - revokedCount;
+  const walletAddress = address ? shorten(address) : null;
+  const wrongNetwork = !!address && chainId !== CHAIN_ID;
+  const handleDisconnect = () => disconnect.mutate();
+  const connectError = connect.error ?? switchChain.error;
 
-  const issuerLabel = !address
-    ? "Wallet not connected"
-    : issuer.isError
-      ? "Could not read the registry"
-      : issuer.isPending
-        ? "Checking…"
-        : isUniversity
-          ? "Registered university ✓"
-          : "Not registered";
+  // Disconnected state: keep the university workspace hidden until a wallet is connected.
+  if (!address) {
+    return (
+      <main className="uni-wallet-gate">
+        <section
+          className="uni-wallet-card"
+          aria-labelledby="uni-wallet-title"
+        >
+          <div className="uni-wallet-mark">◇</div>
+          <span className="uni-wallet-eyebrow">PROOFPAIR · UNIVERSITY</span>
+          <h1 id="uni-wallet-title">
+            Connect your university wallet
+          </h1>
+          <p>
+            Connect the wallet registered with ProofPair to issue and manage
+            academic credentials.
+          </p>
+          <div className="uni-wallet-benefits">
+            <div><span>✓</span> Verify university issuer access</div>
+            <div><span>✓</span> Sign academic credentials</div>
+            <div><span>✓</span> Manage credential revocations</div>
+          </div>
+          <button
+            type="button"
+            className="uni-connect-wallet-button"
+            disabled={connect.isPending}
+            onClick={() => connect.mutate({ connector: connectors[0], chainId: CHAIN_ID })}
+            aria-label="Connect university wallet"
+          >
+            <span className="uni-connect-wallet-icon">◈</span>
+            {connect.isPending ? "Connecting…" : "Connect wallet"}
+            <span aria-hidden="true">→</span>
+          </button>
+          {connectError && (
+            <div className="uni-form-error" role="alert">{errorMessage(connectError)}</div>
+          )}
+          <a className="uni-wallet-back-link" href="/">← Back to ProofPair</a>
+        </section>
+      </main>
+    );
+  }
+
+  // Connected but not registered: show a locked state instead of the console.
+  if (!isUniversity) {
+    const checking = issuer.isPending;
+    return (
+      <main className="uni-wallet-gate">
+        <section className="uni-wallet-card uni-wallet-card-locked">
+          <div className="uni-wallet-mark uni-wallet-mark-warning">!</div>
+          <span className="uni-wallet-eyebrow">ISSUER REGISTRATION</span>
+          <div className="uni-registration-state uni-registration-state-warning">
+            <span className="uni-registration-state-dot" /> {checking ? "CHECKING" : "NOT REGISTERED"}
+          </div>
+          <h1>
+            {checking
+              ? "Checking the issuer registry…"
+              : issuer.isError
+                ? "Could not read the registry"
+                : "University not registered"}
+          </h1>
+          <p>{issuer.isError ? errorMessage(issuer.error) : "This wallet is not a registered university."}</p>
+          <div className="uni-registration-explanation">
+            <strong>Issuer access is restricted</strong>
+            <span>This wallet cannot issue credentials or manage existing credentials until it is registered with ProofPair.</span>
+          </div>
+          <div className="uni-connected-address">
+            <span className="uni-demo-dot" /> Connected wallet <strong>{walletAddress}</strong>
+          </div>
+          <button className="uni-connect-wallet-button uni-connect-wallet-secondary" onClick={handleDisconnect}>
+            Disconnect wallet
+          </button>
+          <a className="uni-wallet-back-link" href="/">← Back to ProofPair</a>
+        </section>
+      </main>
+    );
+  }
 
   return (
-    <main className="uni-dashboard">
+    <main className="uni-dashboard uni-university">
       {/* Sidebar */}
       <aside className="uni-sidebar">
-        <Link href="/" className="uni-brand">
+        <a href="/" className="uni-brand">
           <span className="uni-brand-icon">◇</span>
           ProofPair
-        </Link>
+        </a>
 
         <div className="uni-side-label">WORKSPACE</div>
 
@@ -180,7 +537,18 @@ export default function UniversityPage() {
             <span className="uni-testnet">
               <span /> Testnet demo · Base Sepolia
             </span>
-            <ConnectWallet />
+            <div className="uni-wallet-connected-pill">
+              <span className="uni-wallet-dot" />
+              <span>{walletAddress}</span>
+              {wrongNetwork && (
+                <button type="button" onClick={() => switchChain.mutate({ chainId: CHAIN_ID })}>
+                  Switch to Base Sepolia
+                </button>
+              )}
+              <button type="button" onClick={handleDisconnect} aria-label="Disconnect wallet">
+                Disconnect
+              </button>
+            </div>
           </div>
         </header>
 
@@ -195,11 +563,22 @@ export default function UniversityPage() {
               </p>
             </div>
 
-            <div className="uni-issuer-status">
+            <div className="uni-issuer-status uni-issuer-status-registered">
               <span className="uni-status-dot" />
               Issuer status
-              <strong>{issuerLabel}</strong>
+              <strong>Registered university ✓</strong>
             </div>
+          </section>
+
+          <section className="uni-registration-banner" aria-label="Issuer registration status">
+            <div className="uni-registration-banner-icon">✓</div>
+            <div className="uni-registration-banner-copy">
+              <strong>Registered University</strong>
+              <span>This wallet is authorized to access the university issuer console.</span>
+            </div>
+            <span className="uni-registration-state uni-registration-state-success">
+              <span className="uni-registration-state-dot" /> REGISTERED
+            </span>
           </section>
 
           {/* Stats */}
@@ -244,9 +623,17 @@ export default function UniversityPage() {
           {/* Tabs */}
           <section className="uni-workspace">
             <div className="uni-tabs-header">
-              <div className="uni-tabs">
+              <div
+                className="uni-tabs"
+                role="tablist"
+                aria-label="University workspace"
+              >
   <button
     type="button"
+    role="tab"
+    aria-selected={activeTab === "issue"}
+    aria-controls="university-issue-panel"
+    id="university-issue-tab"
     className={activeTab === "issue" ? "active" : ""}
     onClick={() => {
       setActiveTab("issue");
@@ -258,6 +645,10 @@ export default function UniversityPage() {
 
   <button
     type="button"
+    role="tab"
+    aria-selected={activeTab === "credentials"}
+    aria-controls="university-credentials-panel"
+    id="university-credentials-tab"
     className={activeTab === "credentials" ? "active" : ""}
     onClick={() => setActiveTab("credentials")}
   >
@@ -266,23 +657,27 @@ export default function UniversityPage() {
   </button>
 </div>
 
+              <span className="uni-live-indicator">
+                <span /> Live · Base Sepolia
+              </span>
             </div>
 
-            {!isUniversity ? (
-              <div className="uni-empty">
-                <span>♧</span>
-                <h3>
-                  {!address
-                    ? "Connect the university wallet to continue"
-                    : issuer.isError
-                      ? errorMessage(issuer.error)
-                      : issuer.isPending
-                        ? "Checking the issuer registry…"
-                        : "This wallet is not a registered university."}
-                </h3>
-              </div>
-            ) : activeTab === "issue" ? (
-              <div className="uni-issue-layout">
+            {activeTab === "issue" ? (
+              <>
+                <div
+                  role="tabpanel"
+                  id="university-credentials-panel"
+                  aria-labelledby="university-credentials-tab"
+                  tabIndex={0}
+                  hidden
+                />
+              <div
+                className="uni-issue-layout"
+                role="tabpanel"
+                id="university-issue-panel"
+                aria-labelledby="university-issue-tab"
+                tabIndex={0}
+              >
                 <div className="uni-form-panel">
                   <div className="uni-panel-heading">
                     <div className="uni-panel-icon">✧</div>
@@ -296,44 +691,125 @@ export default function UniversityPage() {
                   </div>
 
                   {issued ? (
-                    <div className="uni-success">
-                      <div className="uni-success-icon">✓</div>
-                      <h2>Credential signed</h2>
+                    <div className="uni-success-panel">
+                      <div className="uni-success-header">
+                        <div className="uni-success-icon">✓</div>
+                        <h2>Credential signed</h2>
+                        <p>
+                          Signed with your university wallet. Nothing about the
+                          student was written onchain.
+                        </p>
+                      </div>
+
+                      {error && <div className="uni-form-error">{error}</div>}
+
+                      <div className="uni-success-details">
+                        <div className="uni-success-detail">
+                          <span>Student reference</span>
+                          <strong>{issued.studentRef}</strong>
+                        </div>
+
+                        <div className="uni-success-detail">
+                          <span>Degree</span>
+                          <strong>{issued.degree}</strong>
+                        </div>
+
+                        <div className="uni-success-detail">
+                          <span>Graduation year</span>
+                          <strong>{issued.gradYear}</strong>
+                        </div>
+
+                        <div className="uni-success-detail">
+                          <span>Status ID</span>
+                          <div className="uni-copy-row">
+                            <code>{issued.credential.statusId}</code>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(issued.credential.statusId)}
+                            >
+                              Copy
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="uni-success-detail">
+                          <span>Merkle root</span>
+                          <code>{issued.credential.merkleRoot}</code>
+                        </div>
+                      </div>
+
+                      <div className="uni-success-claims">
+                        <h3>Provable credential claims</h3>
+                        {issued.credential.claims.map((claim) => (
+                          <div key={claim.key} className="uni-success-claim">
+                            <span>{itemLabel(claim.key)}</span>
+                            <strong className={claim.value ? "claim-pass" : "claim-fail"}>
+                              {claim.value ? "PASS" : "FAIL"}
+                            </strong>
+                          </div>
+                        ))}
+                      </div>
+
                       {issued.linkId ? (
                         <>
-                          <p>
-                            Let the student scan this code. The link works once
-                            and expires in 10 minutes.
-                          </p>
-                          <QrShare path={`/student/import/${issued.linkId}`} title="Credential link" />
+                          <div className="uni-import-section">
+                            <h3>Student import link</h3>
+                            <p>Share this link with the student. It works once and expires in 10 minutes.</p>
+                            <div className="uni-import-link">
+                              <code>{getImportLink()}</code>
+                              <button
+                                type="button"
+                                onClick={() => handleCopy(getImportLink())}
+                              >
+                                Copy link
+                              </button>
+                            </div>
+                          </div>
+
+                          <CredentialQR
+                            importUrl={getImportLink()}
+                            studentRef={issued.studentRef}
+                          />
                         </>
                       ) : (
-                        <p>
-                          The link could not be created. Download the credential
-                          and send the file to the student.
-                        </p>
+                        <div className="uni-form-error">
+                          The link could not be created. Download the credential and send the file to the student.
+                        </div>
                       )}
-                      <button
-                        className="uni-secondary-action"
-                        onClick={() => download(issued.credential)}
-                      >
-                        Download credential (.json)
-                      </button>
-                      <button
-                        className="mt-2.5!"
-                        onClick={() => {
-                          setIssued(null);
-                          setStudentRef("");
-                        }}
-                      >
-                        Issue another credential
-                      </button>
-                      <button
-                        className="uni-secondary-action"
-                        onClick={() => setActiveTab("credentials")}
-                      >
-                        View credentials
-                      </button>
+
+                      <div className="uni-success-actions">
+                        <button
+                          type="button"
+                          onClick={handleDownloadCredential}
+                        >
+                          Download credential (.json)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!issued.linkId}
+                          onClick={handleSendToStudent}
+                        >
+                          Send to student
+                        </button>
+                        <button
+                          type="button"
+                          className="uni-secondary-action"
+                          onClick={() => setActiveTab("credentials")}
+                        >
+                          View credentials
+                        </button>
+                        <button
+                          type="button"
+                          className="uni-secondary-action"
+                          onClick={() => {
+                            setIssued(null);
+                            setStudentRef("");
+                            setError("");
+                          }}
+                        >
+                          Issue another credential
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <form onSubmit={handleIssue}>
@@ -427,8 +903,8 @@ export default function UniversityPage() {
                         </button>
                       </div>
 
-                      {issuing.error && (
-                        <div className="uni-form-error" role="alert">{issuing.error}</div>
+                      {error && (
+                        <div className="uni-form-error">{error}</div>
                       )}
 
                       <button type="submit" className="uni-issue-button" disabled={!!issuing.busy}>
@@ -437,8 +913,8 @@ export default function UniversityPage() {
                       </button>
 
                       <p className="uni-form-footnote">
-                        <span>♧</span> Signing is free. Nothing about the student
-                        is written onchain.
+                        <span>♧</span> Signing is free. Nothing about the
+                        student is written onchain.
                       </p>
                     </form>
                   )}
@@ -460,11 +936,15 @@ export default function UniversityPage() {
                   </p>
 
                   <div className="uni-claim-list">
-                    {claims.map(([key, isTrue]) => (
-                      <div className="uni-claim" key={key}>
-                        <span>{itemLabel(key)}</span>
-                        <span className={`uni-claim-badge ${isTrue ? "allowed" : "blocked"}`}>
-                          {isTrue ? "✓ Provable" : "✕ Not met"}
+                    {claims.map((claim) => (
+                      <div className="uni-claim" key={claim.label}>
+                        <span>{claim.label}</span>
+                        <span
+                          className={`uni-claim-badge ${
+                            claim.allowed ? "allowed" : "blocked"
+                          }`}
+                        >
+                          {claim.allowed ? "✓ Provable" : "✕ Not met"}
                         </span>
                       </div>
                     ))}
@@ -491,8 +971,23 @@ export default function UniversityPage() {
                   </div>
                 </aside>
               </div>
+              </>
             ) : (
-              <div className="uni-credentials-panel">
+              <>
+                <div
+                  role="tabpanel"
+                  id="university-issue-panel"
+                  aria-labelledby="university-issue-tab"
+                  tabIndex={0}
+                  hidden
+                />
+              <div
+                className="uni-credentials-panel"
+                role="tabpanel"
+                id="university-credentials-panel"
+                aria-labelledby="university-credentials-tab"
+                tabIndex={0}
+              >
                 <div className="uni-credentials-heading">
                   <div>
                     <h2>Issued credentials</h2>
@@ -510,72 +1005,98 @@ export default function UniversityPage() {
 
                 <div className="uni-search">
                   <span>⌕</span>
+                  <label className="uni-sr-only" htmlFor="credential-search">
+                    Search issued credentials
+                  </label>
                   <input
+                    id="credential-search"
+                    type="search"
                     placeholder="Search by student reference or status ID..."
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
+                    aria-label="Search issued credentials"
                   />
                 </div>
 
                 <div className="uni-table-wrap">
-                  <table className="uni-table">
-                    <thead>
-                      <tr>
-                        <th>STUDENT REFERENCE</th>
-                        <th>DEGREE</th>
-                        <th>ISSUED AT</th>
-                        <th>STATUS ID</th>
-                        <th>STATUS</th>
-                        <th>ACTION</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredCredentials.map((item) => (
-                        <tr key={item.statusId}>
-                          <td>
-                            <strong>{item.studentRef}</strong>
-                          </td>
-                          <td>{item.degree}</td>
-                          <td>{formatDate(item.issuedAt)}</td>
-                          <td>
-                            <code>{item.statusId.slice(0, 12)}…</code>
-                          </td>
-                          <td>
-                            <span
-                              className={`uni-status ${
-                                isRevoked(item.statusId) ? "revoked" : "active"
-                              }`}
-                            >
-                              <span />
-                              {revoked.isError ? "Unknown" : revoked.isPending ? "Checking…" : isRevoked(item.statusId) ? "Revoked" : "Active"}
-                            </span>
-                          </td>
-                          <td>
-                            {!isRevoked(item.statusId) ? (
-                              <button
-                                className="uni-revoke"
-                                onClick={() => {
-                                  revoking.setError("");
-                                  setShowConfirm(item.statusId);
-                                }}
-                              >
-                                Revoke
-                              </button>
-                            ) : (
-                              <span className="uni-no-action">—</span>
-                            )}
-                          </td>
+                  {filteredCredentials.length === 0 ? (
+                    <UniversityEmptyState
+                      icon={search ? "⌕" : "▤"}
+                      title={
+                        search
+                          ? "No matching credentials"
+                          : "No credentials issued yet"
+                      }
+                      description={
+                        search
+                          ? `No credentials match "${search}". Try another student reference or status ID.`
+                          : "Your issued academic credentials will appear here. Start by creating your first credential."
+                      }
+                      actionLabel={search ? "Clear search" : "Issue first credential"}
+                      onAction={() => {
+                        if (search) {
+                          setSearch("");
+                        } else {
+                          setActiveTab("issue");
+                        }
+                      }}
+                    />
+                  ) : (
+                    <table className="uni-table">
+                      <thead>
+                        <tr>
+                          <th>STUDENT REFERENCE</th>
+                          <th>DEGREE</th>
+                          <th>ISSUED AT</th>
+                          <th>STATUS ID</th>
+                          <th>STATUS</th>
+                          <th>ACTION</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-
-                  {filteredCredentials.length === 0 && (
-                    <div className="uni-empty">
-                      <span>▤</span>
-                      <h3>No credentials found</h3>
-                      <p>Try another search or issue a new credential.</p>
-                    </div>
+                      </thead>
+                      <tbody>
+                        {filteredCredentials.map((item) => (
+                          <tr key={item.statusId}>
+                            <td>
+                              <strong>{item.studentRef}</strong>
+                            </td>
+                            <td>{item.degree}</td>
+                            <td>{formatDate(item.issuedAt)}</td>
+                            <td>
+                              <code>{item.statusId.slice(0, 12)}…</code>
+                            </td>
+                            <td>
+                              <span
+                                className={`uni-status ${
+                                  isRevoked(item.statusId) ? "revoked" : "active"
+                                }`}
+                              >
+                                <span />
+                                {revoked.isError
+                                  ? "Unknown"
+                                  : revoked.isPending
+                                    ? "Checking…"
+                                    : isRevoked(item.statusId)
+                                      ? "Revoked"
+                                      : "Active"}
+                              </span>
+                            </td>
+                            <td>
+                              {revoked.data && !isRevoked(item.statusId) ? (
+                                <button
+                                  className="uni-revoke"
+                                  disabled={transactionState === "loading"}
+                                  onClick={() => setShowConfirm(item.statusId)}
+                                >
+                                  Revoke
+                                </button>
+                              ) : (
+                                <span className="uni-no-action">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   )}
                 </div>
 
@@ -584,9 +1105,10 @@ export default function UniversityPage() {
                     Showing {filteredCredentials.length} of {credentials.length}{" "}
                     credentials
                   </span>
-                  <span>Student references stay in this browser</span>
+                  <span>Status read from Base Sepolia</span>
                 </div>
               </div>
+              </>
             )}
           </section>
 
@@ -608,23 +1130,29 @@ export default function UniversityPage() {
               once revocation is completed. This action cannot be undone.
             </p>
             <div className="uni-modal-actions">
-              <button onClick={() => setShowConfirm(null)} disabled={!!revoking.busy}>
+              <button onClick={() => setShowConfirm(null)}>
                 Cancel
               </button>
               <button
                 className="uni-confirm-revoke"
                 onClick={() => handleRevoke(showConfirm)}
-                disabled={!!revoking.busy}
               >
-                {revoking.busy || "Confirm revocation"}
+                Confirm revocation
               </button>
             </div>
-            {revoking.error && <div className="uni-form-error" role="alert">{revoking.error}</div>}
+            <small>This sends a transaction from your university wallet.</small>
           </div>
         </div>
       )}
 
-      {toast}
+      <TransactionStatus
+        state={transactionState}
+        step={transactionStep}
+        error={transactionError}
+        hash={transactionHash}
+        onRetry={() => revoking && handleRevoke(revoking)}
+        onClose={() => setTransactionState("idle")}
+      />
     </main>
   );
 }

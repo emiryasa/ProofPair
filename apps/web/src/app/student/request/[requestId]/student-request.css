@@ -1,0 +1,219 @@
+.student-request-page {
+  min-height: 100vh;
+  background: #09090b;
+  color: #f4f4f5;
+  padding: 0 24px 60px;
+}
+
+.student-request-nav {
+  max-width: 1100px;
+  height: 76px;
+  margin: auto;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid #27272a;
+  color: #a1a1aa;
+  font-size: 13px;
+}
+
+.student-brand {
+  color: #fff;
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  text-decoration: none;
+}
+
+.student-request-container {
+  width: 100%;
+  max-width: 760px;
+  margin: 64px auto;
+}
+
+.student-request-overline,
+.student-muted {
+  color: #a1a1aa;
+  font-size: 12px;
+  letter-spacing: 0.7px;
+}
+
+.student-request-container > h1 {
+  font-size: clamp(28px, 5vw, 38px);
+  margin: 14px 0;
+}
+
+.student-request-subtitle {
+  color: #a1a1aa;
+  line-height: 1.7;
+  margin-bottom: 32px;
+}
+
+.student-request-card {
+  background: #141417;
+  border: 1px solid #29292f;
+  border-radius: 14px;
+  padding: 26px;
+  margin-bottom: 20px;
+}
+
+.student-request-card h2 {
+  font-size: 19px;
+  margin: 10px 0;
+}
+
+.student-request-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.student-request-status {
+  background: #27272a;
+  color: #d4d4d8;
+  padding: 7px 12px;
+  border-radius: 20px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.student-request-metadata {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  margin-top: 28px;
+  padding-top: 22px;
+  border-top: 1px solid #29292f;
+}
+
+.student-request-metadata div {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.student-request-metadata span {
+  color: #a1a1aa;
+  font-size: 12px;
+}
+
+.student-request-metadata strong {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.student-claim-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.student-claim-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: #1c1c21;
+  padding: 14px;
+  border-radius: 9px;
+  text-transform: capitalize;
+  font-size: 14px;
+}
+
+.student-claim-icon {
+  color: #86efac;
+}
+
+.student-policy-note {
+  color: #a1a1aa;
+  font-size: 12px;
+  line-height: 1.6;
+  margin-top: 20px;
+}
+
+.student-decision-card {
+  border-color: #3b3b45;
+}
+
+.student-decision-actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 24px;
+}
+
+.student-decision-actions button {
+  padding: 13px 20px;
+  border-radius: 8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.student-approve-button {
+  background: #fff;
+  color: #09090b;
+  border: 1px solid #fff;
+}
+
+.student-decline-button {
+  background: transparent;
+  color: #f4f4f5;
+  border: 1px solid #45454d;
+}
+
+.student-expired-message {
+  margin-top: 20px;
+  color: #fca5a5;
+  background: #3b1717;
+  padding: 14px;
+  border-radius: 8px;
+}
+
+.student-decision-result {
+  margin-top: 22px;
+  padding: 18px;
+  border-radius: 9px;
+  background: #1c1c21;
+}
+
+.student-decision-result p {
+  color: #a1a1aa;
+  line-height: 1.6;
+}
+
+.student-request-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  color: #71717a;
+  font-size: 11px;
+  padding: 24px 0;
+}
+
+@media (max-width: 600px) {
+  .student-request-container {
+    margin-top: 36px;
+  }
+
+  .student-request-card {
+    padding: 19px;
+  }
+
+  .student-request-metadata {
+    grid-template-columns: 1fr;
+  }
+
+  .student-request-card-header {
+    flex-direction: column;
+  }
+
+  .student-decision-actions {
+    flex-direction: column;
+  }
+
+  .student-decision-actions button {
+    width: 100%;
+  }
+}
