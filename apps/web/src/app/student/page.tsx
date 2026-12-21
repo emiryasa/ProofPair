@@ -1,18 +1,32 @@
 
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import {
+  initializeStudentWallet,
+  isStudentWalletInitialized,
+} from "@/lib/student/wallet";
+import {
+  getStudentCredentials,
+  saveStudentCredential,
+} from "@/lib/student/storage";
+import { studentApi } from "@/lib/student/api-adapter";
+import type { StoredCredential } from "@/lib/student/models";
+import QrScanner from "@/lib/student/components/QrScanner";
+import { isAddress, isHex } from "viem";
+import type { Credential, ClaimKey } from "@proofpair/core";
 import "./student.css";
 
 type Tab = "overview" | "credentials" | "requests" | "history";
 
-type Credential = {
+type CredentialView = {
   id: string;
   title: string;
   issuer: string;
   degree: string;
   issued: string;
-  status: "Active" | "Revoked";
+  status: "Active" | "Revoked" | "Unknown";
   reference: string;
 };
 
@@ -23,7 +37,8 @@ type Request = {
   role: string;
   date: string;
   claims: string[];
-  status: "Pending" | "Approved" | "Declined";
+  status: "Pending" | "Approved" | "Declined" | "Expired";
+  expiresAt: number;
 };
 
 const claimOptions = [
@@ -38,35 +53,70 @@ const claimOptions = [
   { key: "home_address", label: "Home address", sensitive: true },
 ];
 
-const initialCredentials: Credential[] = [
-  {
-    id: "CRD-2026-001",
-    title: "Bachelor of Technology",
-    issuer: "Centurion University",
-    degree: "Computer Science",
-    issued: "10 Dec 2026",
-    status: "Active",
-    reference: "STU-2026-001",
-  },
-  {
-    id: "CRD-2026-002",
-    title: "Academic Eligibility",
-    issuer: "Centurion University",
-    degree: "GPA Eligibility",
-    issued: "12 Dec 2026",
-    status: "Active",
-    reference: "STU-2026-001",
-  },
-  {
-    id: "CRD-2026-003",
-    title: "Previous Academic Record",
-    issuer: "Demo University",
-    degree: "Academic Credential",
-    issued: "01 Nov 2026",
-    status: "Revoked",
-    reference: "STU-2026-001",
-  },
+const validClaimKeys: ClaimKey[] = [
+  "degree_cs",
+  "gpa_gte_7",
+  "gpa_gte_8",
+  "grad_year_2025_2026",
+  "active_student",
 ];
+
+function validateCredentialJSON(value: unknown): value is Credential {
+  if (!value || typeof value !== "object") return false;
+
+  const credential = value as Record<string, unknown>;
+
+  if (
+    typeof credential.issuer !== "string" ||
+    !isAddress(credential.issuer)
+  ) {
+    return false;
+  }
+
+  if (
+    typeof credential.statusId !== "string" ||
+    !isHex(credential.statusId, { strict: true })
+  ) {
+    return false;
+  }
+
+  if (
+    typeof credential.merkleRoot !== "string" ||
+    !isHex(credential.merkleRoot, { strict: true })
+  ) {
+    return false;
+  }
+
+  if (
+    typeof credential.signature !== "string" ||
+    !isHex(credential.signature, { strict: true })
+  ) {
+    return false;
+  }
+
+  if (
+    typeof credential.issuedAt !== "number" ||
+    !Number.isFinite(credential.issuedAt)
+  ) {
+    return false;
+  }
+
+  if (!Array.isArray(credential.claims)) return false;
+
+  return credential.claims.every((claim) => {
+    if (!claim || typeof claim !== "object") return false;
+
+    const item = claim as Record<string, unknown>;
+
+    return (
+      typeof item.key === "string" &&
+      validClaimKeys.includes(item.key as ClaimKey) &&
+      typeof item.value === "boolean" &&
+      typeof item.salt === "string" &&
+      isHex(item.salt, { strict: true })
+    );
+  });
+}
 
 const initialRequests: Request[] = [
   {
@@ -77,6 +127,7 @@ const initialRequests: Request[] = [
     date: "18 Dec 2026",
     claims: ["degree_cs", "gpa_gte_7", "active_student"],
     status: "Pending",
+    expiresAt: new Date("2026-12-22T18:00:00Z").getTime(),
   },
   {
     id: "REQ-2026-002",
@@ -86,6 +137,7 @@ const initialRequests: Request[] = [
     date: "17 Dec 2026",
     claims: ["degree_cs", "gpa_gte_8", "full_transcript"],
     status: "Pending",
+    expiresAt: new Date("2026-12-23T18:00:00Z").getTime(),
   },
   {
     id: "REQ-2026-003",
@@ -95,6 +147,7 @@ const initialRequests: Request[] = [
     date: "15 Dec 2026",
     claims: ["degree_cs", "grad_year_2025_2026"],
     status: "Approved",
+    expiresAt: new Date("2026-12-16T18:00:00Z").getTime(),
   },
 ];
 
@@ -107,6 +160,7 @@ const initialHistory: Request[] = [
     date: "12 Dec 2026",
     claims: ["degree_cs", "active_student"],
     status: "Approved",
+    expiresAt: new Date("2026-12-13T18:00:00Z").getTime(),
   },
   {
     id: "REQ-2026-005",
@@ -116,13 +170,18 @@ const initialHistory: Request[] = [
     date: "10 Dec 2026",
     claims: ["degree_cs", "exact_gpa", "home_address"],
     status: "Declined",
+    expiresAt: new Date("2026-12-11T18:00:00Z").getTime(),
   },
 ];
 
 export default function StudentPage() {
+  const router = useRouter();
+
   const [activeTab, setActiveTab] = useState<Tab>("overview");
 
-  const [credentials] = useState<Credential[]>(initialCredentials);
+  const [credentials, setCredentials] = useState<CredentialView[]>([]);
+  const [credentialsLoading, setCredentialsLoading] = useState(true);
+  const [credentialError, setCredentialError] = useState("");
   const [requests, setRequests] = useState<Request[]>(initialRequests);
   const [history, setHistory] = useState<Request[]>(initialHistory);
 
@@ -135,12 +194,249 @@ export default function StudentPage() {
   const [showAllClaims, setShowAllClaims] = useState(false);
   const [toast, setToast] = useState("");
 
+  const [walletReady, setWalletReady] = useState<boolean | null>(null);
+  const [walletCreating, setWalletCreating] = useState(false);
+  const [walletError, setWalletError] = useState("");
+
+  const [showImportDialog, setShowImportDialog] = useState(false);
+  const [importLink, setImportLink] = useState("");
+  const [importError, setImportError] = useState("");
+  const [showQrScanner, setShowQrScanner] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+
+    async function checkWallet() {
+      try {
+        const initialized = await isStudentWalletInitialized();
+
+        if (mounted) {
+          setWalletReady(initialized);
+        }
+      } catch {
+        if (mounted) {
+          setWalletError("Unable to access your local wallet.");
+          setWalletReady(false);
+        }
+      }
+    }
+
+    void checkWallet();
+
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const handleGetStarted = async () => {
+    setWalletCreating(true);
+    setWalletError("");
+
+    try {
+      await initializeStudentWallet();
+      setWalletReady(true);
+    } catch (error) {
+      setWalletError(
+        error instanceof Error
+          ? error.message
+          : "Wallet initialization failed."
+      );
+    } finally {
+      setWalletCreating(false);
+    }
+  };
+
+  const openImportDialog = () => {
+    setImportError("");
+    setImportLink("");
+    setShowImportDialog(true);
+  };
+
+  const handleQrScan = useCallback(
+    (url: string) => {
+      setShowQrScanner(false);
+      setShowImportDialog(false);
+      router.push(url);
+    },
+    [router]
+  );
+
+  const openQrScanner = () => {
+    setImportError("");
+    setShowImportDialog(false);
+    setShowQrScanner(true);
+  };
+
+  const closeQrScanner = () => {
+    setShowQrScanner(false);
+  };
+
+  const handlePasteLink = () => {
+    setImportError("");
+
+    try {
+      const parsedUrl = new URL(importLink.trim());
+
+      if (parsedUrl.origin !== window.location.origin) {
+        setImportError("Please enter a valid ProofPair import link.");
+        return;
+      }
+
+      const match = parsedUrl.pathname.match(
+        /^\/student\/import\/([^/]+)$/
+      );
+
+      if (!match) {
+        setImportError("This link is not a valid credential import link.");
+        return;
+      }
+
+      setShowImportDialog(false);
+      router.push(match[0]);
+    } catch {
+      setImportError("Enter a valid credential import URL.");
+    }
+  };
+
+  const handleCredentialFile = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+
+    if (!file) return;
+
+    setImportError("");
+
+    try {
+      if (!file.name.toLowerCase().endsWith(".json")) {
+        throw new Error("Please select a JSON file.");
+      }
+
+      if (file.size > 1024 * 1024) {
+        throw new Error("Credential file must be smaller than 1 MB.");
+      }
+
+      const content = await file.text();
+      const parsed: unknown = JSON.parse(content);
+
+      if (!validateCredentialJSON(parsed)) {
+        throw new Error(
+          "The JSON file does not contain a valid credential structure."
+        );
+      }
+
+      const storedCredential: StoredCredential = {
+        id: parsed.statusId,
+        universityName: parsed.issuer,
+        issuedAt: parsed.issuedAt,
+        credential: parsed,
+        importedAt: Date.now(),
+      };
+
+      await saveStudentCredential(storedCredential);
+
+      const storedCredentials = await getStudentCredentials();
+
+      setCredentials(
+        storedCredentials.map((item) => ({
+          id: item.id,
+          title: "Academic Credential",
+          issuer: item.universityName,
+          degree:
+            item.credential.claims
+              .filter((claim) => claim.value)
+              .map((claim) => claim.key)
+              .join(", ") || "Academic credential",
+          issued: new Date(item.issuedAt).toLocaleDateString(),
+          status: "Unknown",
+          reference: item.credential.statusId,
+        }))
+      );
+
+      setShowImportDialog(false);
+      notify("Credential saved locally. Authenticity verification is pending.");
+    } catch (error) {
+      setImportError(
+        error instanceof Error
+          ? error.message
+          : "Unable to import credential."
+      );
+    } finally {
+      event.target.value = "";
+    }
+  };
+
+  useEffect(() => {
+    let mounted = true;
+
+    async function loadCredentials() {
+      setCredentialsLoading(true);
+      setCredentialError("");
+
+      try {
+        const storedCredentials = await getStudentCredentials();
+
+        const mappedCredentials = await Promise.all(
+          storedCredentials.map(async (stored: StoredCredential) => {
+            let status: CredentialView["status"] = "Unknown";
+
+            try {
+              const revoked = await studentApi.isRevoked(stored);
+              status = revoked ? "Revoked" : "Active";
+            } catch {
+              // Revocation API is not connected yet.
+              status = "Unknown";
+            }
+
+            return {
+              id: stored.id,
+              title: "Academic Credential",
+              issuer: stored.universityName,
+              degree:
+                stored.credential.claims
+                  .filter((claim) => claim.value)
+                  .map((claim) => claim.key)
+                  .join(", ") || "Academic credential",
+              issued: new Date(stored.issuedAt).toLocaleDateString(),
+              status,
+              reference: stored.credential.statusId,
+            };
+          })
+        );
+
+        if (mounted) {
+          setCredentials(mappedCredentials);
+        }
+      } catch {
+        if (mounted) {
+          setCredentialError(
+            "Unable to load credentials from your local wallet."
+          );
+        }
+      } finally {
+        if (mounted) {
+          setCredentialsLoading(false);
+        }
+      }
+    }
+
+    void loadCredentials();
+
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const isRequestExpired = (request: Request) =>
+    request.status === "Pending" && Date.now() >= request.expiresAt;
+
   const activeCredentials = credentials.filter(
     (credential) => credential.status === "Active"
   ).length;
 
   const pendingRequests = requests.filter(
-    (request) => request.status === "Pending"
+    (request) =>
+      request.status === "Pending" && !isRequestExpired(request)
   ).length;
 
   const approvedShares = history.filter(
@@ -202,6 +498,13 @@ export default function StudentPage() {
   const submitConsent = () => {
     if (!consentRequest) return;
 
+    if (Date.now() >= consentRequest.expiresAt) {
+      setConsentRequest(null);
+      setSelectedRequest(null);
+      notify("This verification request has expired.");
+      return;
+    }
+
     const updated = {
       ...consentRequest,
       status: decision,
@@ -229,7 +532,10 @@ export default function StudentPage() {
       case "Approved":
         return "student-status-active";
       case "Pending":
+      case "Unknown":
         return "student-status-pending";
+      case "Expired":
+        return "student-status-declined";
       case "Declined":
       case "Revoked":
         return "student-status-declined";
@@ -345,6 +651,37 @@ export default function StudentPage() {
               <strong>Enabled · Demo</strong>
             </div>
           </section>
+
+          {walletReady === false && (
+            <section className="student-panel" style={{ marginBottom: 24 }}>
+              <div className="student-panel-heading">
+                <div>
+                  <h3>Set up your private student wallet</h3>
+                  <p>
+                    Your wallet lives only in this browser. Clearing browser
+                    data deletes it.
+                  </p>
+                </div>
+                <span className="student-privacy-badge">
+                  Local storage
+                </span>
+              </div>
+
+              {walletError && (
+                <p role="alert" className="student-demo-note">
+                  {walletError}
+                </p>
+              )}
+
+              <button
+                className="student-approve-button"
+                onClick={handleGetStarted}
+                disabled={walletCreating}
+              >
+                {walletCreating ? "Creating wallet..." : "Get started →"}
+              </button>
+            </section>
+          )}
 
           {/* STATS */}
           <section className="student-stats">
@@ -494,8 +831,12 @@ export default function StudentPage() {
                       <p>{request.role}</p>
                     </div>
 
-                    <span className="student-status student-status-pending">
-                      Pending
+                    <span
+                      className={`student-status ${statusClass(
+                        isRequestExpired(request) ? "Expired" : request.status
+                      )}`}
+                    >
+                      {isRequestExpired(request) ? "Expired" : request.status}
                     </span>
                   </div>
                 ))}
@@ -551,7 +892,7 @@ export default function StudentPage() {
                     <p>Your recent sharing decisions.</p>
                   </div>
 
-                  <button onClick={() => setActiveTab("history")}>
+                  <button onClick={() => router.push("/student/history")}>
                     History →
                   </button>
                 </div>
@@ -597,12 +938,55 @@ export default function StudentPage() {
                   </p>
                 </div>
 
-                <span className="student-vault-badge">
-                  ♧ Private vault
-                </span>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 10,
+                  }}
+                >
+                  <span className="student-vault-badge">
+                    ♧ Private vault
+                  </span>
+                  <button
+                    type="button"
+                    className="student-approve-button"
+                    onClick={openImportDialog}
+                  >
+                    + Import credential
+                  </button>
+                </div>
               </div>
 
-              <div className="student-credential-grid">
+              {credentialsLoading && (
+                <div className="student-empty">
+                  Loading your local credentials...
+                </div>
+              )}
+
+              {credentialError && (
+                <div className="student-empty" role="alert">
+                  {credentialError}
+                </div>
+              )}
+
+              {!credentialsLoading && credentials.length === 0 && (
+                <div className="student-empty">
+                  <span>▤</span>
+                  <h3>No credentials yet</h3>
+                  <p>Ask your university for one.</p>
+                </div>
+              )}
+
+              <div
+                className="student-credential-grid"
+                style={{
+                  display:
+                    credentialsLoading || credentials.length === 0
+                      ? "none"
+                      : undefined,
+                }}
+              >
                 {filteredCredentials.map((credential) => (
                   <article
                     className="student-credential-card"
@@ -693,8 +1077,16 @@ export default function StudentPage() {
                         <p>{request.recruiter} · Recruiter</p>
                       </div>
 
-                      <span className="student-status student-status-pending">
-                        {request.status}
+                      <span
+                        className={`student-status ${statusClass(
+                          isRequestExpired(request)
+                            ? "Expired"
+                            : request.status
+                        )}`}
+                      >
+                        {isRequestExpired(request)
+                          ? "Expired"
+                          : request.status}
                       </span>
                     </div>
 
@@ -738,7 +1130,9 @@ export default function StudentPage() {
                     <div className="student-request-footer">
                       <span>
                         <span className="student-security-dot" />
-                        Your approval is required
+                        {isRequestExpired(request)
+                          ? "This request has expired"
+                          : "Your approval is required"}
                       </span>
 
                       <div>
@@ -751,9 +1145,12 @@ export default function StudentPage() {
 
                         <button
                           className="student-approve-button"
+                          disabled={isRequestExpired(request)}
                           onClick={() => openConsent(request, "Approved")}
                         >
-                          Review & consent →
+                          {isRequestExpired(request)
+                            ? "Request expired"
+                            : "Review & consent →"}
                         </button>
                       </div>
                     </div>
@@ -829,6 +1226,29 @@ export default function StudentPage() {
             </section>
           )}
 
+          <button
+            type="button"
+            onClick={openQrScanner}
+            style={{
+              position: "sticky",
+              bottom: 16,
+              zIndex: 10,
+              width: "100%",
+              minHeight: 54,
+              marginTop: 24,
+              border: "none",
+              borderRadius: 12,
+              background: "#16a36a",
+              color: "#ffffff",
+              fontSize: 15,
+              fontWeight: 700,
+              cursor: "pointer",
+              boxShadow: "0 8px 24px rgba(0,0,0,0.25)",
+            }}
+          >
+            Scan recruiter request →
+          </button>
+
           <footer className="student-footer">
             <span>ProofPair · Student Wallet</span>
             <span>Your credentials. Your privacy. Your choice.</span>
@@ -870,8 +1290,16 @@ export default function StudentPage() {
                 <strong>{selectedRequest.company}</strong>
                 <p>{selectedRequest.recruiter} · {selectedRequest.role}</p>
               </div>
-              <span className="student-status student-status-pending">
-                Pending
+              <span
+                className={`student-status ${statusClass(
+                  isRequestExpired(selectedRequest)
+                    ? "Expired"
+                    : selectedRequest.status
+                )}`}
+              >
+                {isRequestExpired(selectedRequest)
+                  ? "Expired"
+                  : selectedRequest.status}
               </span>
             </div>
 
@@ -921,6 +1349,7 @@ export default function StudentPage() {
             <div className="student-modal-actions">
               <button
                 className="student-decline-button"
+                disabled={isRequestExpired(selectedRequest)}
                 onClick={() => openConsent(selectedRequest, "Declined")}
               >
                 Decline request
@@ -928,11 +1357,18 @@ export default function StudentPage() {
 
               <button
                 className="student-approve-button"
+                disabled={isRequestExpired(selectedRequest)}
                 onClick={() => openConsent(selectedRequest, "Approved")}
               >
                 Continue to consent →
               </button>
             </div>
+
+            {isRequestExpired(selectedRequest) && (
+              <p role="alert" className="student-demo-note">
+                This verification request has expired and cannot be approved.
+              </p>
+            )}
 
             <p className="student-demo-note">
               No data is shared merely by opening this review.
@@ -1038,6 +1474,112 @@ export default function StudentPage() {
             </p>
           </div>
         </div>
+      )}
+
+      {showImportDialog && (
+        <div
+          className="student-modal-overlay"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setShowImportDialog(false);
+            }
+          }}
+        >
+          <div
+            className="student-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="import-dialog-title"
+          >
+            <div className="student-modal-heading">
+              <div>
+                <span className="student-modal-overline">
+                  STUDENT WALLET
+                </span>
+
+                <h2 id="import-dialog-title">
+                  Import credential
+                </h2>
+
+                <p>
+                  Choose how you want to receive your university credential.
+                </p>
+              </div>
+
+              <button
+                className="student-close"
+                onClick={() => setShowImportDialog(false)}
+                aria-label="Close import dialog"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="student-review-section">
+              <button
+                className="student-review-button"
+                onClick={openQrScanner}
+              >
+                Scan QR code →
+              </button>
+
+              <div style={{ marginTop: 16 }}>
+                <label htmlFor="credential-import-link">
+                  Paste credential link
+                </label>
+
+                <input
+                  id="credential-import-link"
+                  type="url"
+                  value={importLink}
+                  onChange={(event) => {
+                    setImportLink(event.target.value);
+                    setImportError("");
+                  }}
+                  placeholder="https://your-proofpair-domain/student/import/..."
+                />
+
+                <button
+                  className="student-approve-button"
+                  onClick={handlePasteLink}
+                  disabled={!importLink.trim()}
+                >
+                  Continue with link
+                </button>
+              </div>
+
+              <div style={{ marginTop: 20 }}>
+                <label htmlFor="credential-json">
+                  Upload credential JSON
+                </label>
+
+                <input
+                  id="credential-json"
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleCredentialFile}
+                />
+              </div>
+
+              {importError && (
+                <p role="alert" className="student-demo-note">
+                  {importError}
+                </p>
+              )}
+            </div>
+
+            <p className="student-demo-note">
+              Only save credentials issued by a trusted university.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {showQrScanner && (
+        <QrScanner
+          onScan={handleQrScan}
+          onClose={closeQrScanner}
+        />
       )}
 
       {/* TOAST */}

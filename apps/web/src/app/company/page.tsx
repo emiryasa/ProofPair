@@ -1,117 +1,177 @@
 
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  useAccount,
+  useChainId,
+  useConnect,
+  useDisconnect,
+} from "wagmi";
+import { baseSepolia } from "wagmi/chains";
+import { QRCodeSVG } from "qrcode.react";
+import type { ClaimKey, RequestedItem } from "@proofpair/core";
+import {
+  resolveCompanyAccess,
+  type CompanyAccess,
+} from "@/lib/company/role-adapter";
+import { demoCompanyRepository } from "@/lib/company/demo-repository";
+import { getAvailableDashboardTabs } from "@/lib/company/types";
+import type {
+  Job,
+  VerificationRequest,
+} from "@/lib/company/models";
+import {
+  initialJobs,
+  initialRequests,
+} from "@/lib/company/demo-data";
 import "./company.css";
 
 type Tab = "overview" | "jobs" | "requests";
 
-type Job = {
-  id: number;
-  title: string;
-  description: string;
-  version: number;
-  locked: boolean;
-  recruiters: number;
-  claims: string[];
-};
-
-type VerificationRequest = {
-  id: string;
-  candidate: string;
-  job: string;
-  requested: string[];
-  status: "Waiting" | "Proof received" | "Declined" | "Expired";
-  created: string;
-};
-
-const claimOptions = [
+const policyClaimOptions: {
+  key: ClaimKey;
+  label: string;
+}[] = [
   { key: "degree_cs", label: "Computer Science degree" },
   { key: "gpa_gte_7", label: "GPA ≥ 7.0" },
   { key: "gpa_gte_8", label: "GPA ≥ 8.0" },
   { key: "grad_year_2025_2026", label: "Graduated 2025–2026" },
   { key: "active_student", label: "Active student" },
+];
+
+const requestedItemOptions: {
+  key: RequestedItem;
+  label: string;
+}[] = [
+  ...policyClaimOptions,
   { key: "full_transcript", label: "Full academic transcript" },
   { key: "exact_gpa", label: "Exact GPA" },
   { key: "date_of_birth", label: "Date of birth" },
   { key: "home_address", label: "Home address" },
 ];
 
-const initialJobs: Job[] = [
-  {
-    id: 1,
-    title: "Junior Frontend Developer",
-    description: "Build modern web applications using React and TypeScript.",
-    version: 1,
-    locked: true,
-    recruiters: 3,
-    claims: ["degree_cs", "gpa_gte_7", "grad_year_2025_2026"],
-  },
-  {
-    id: 2,
-    title: "Data Intern",
-    description: "Work on data analysis, SQL and machine learning projects.",
-    version: 1,
-    locked: true,
-    recruiters: 2,
-    claims: ["degree_cs", "gpa_gte_8"],
-  },
-];
-
-const initialRequests: VerificationRequest[] = [
-  {
-    id: "REQ-2026-001",
-    candidate: "Candidate A",
-    job: "Junior Frontend Developer",
-    requested: ["degree_cs", "gpa_gte_7"],
-    status: "Proof received",
-    created: "18 Dec 2026",
-  },
-  {
-    id: "REQ-2026-002",
-    candidate: "Candidate B",
-    job: "Data Intern",
-    requested: ["degree_cs", "gpa_gte_8"],
-    status: "Waiting",
-    created: "18 Dec 2026",
-  },
-  {
-    id: "REQ-2026-003",
-    candidate: "Candidate C",
-    job: "Junior Frontend Developer",
-    requested: ["full_transcript", "gpa_gte_7"],
-    status: "Waiting",
-    created: "17 Dec 2026",
-  },
-];
-
 export default function CompanyPage() {
+  const { address, isConnected } = useAccount();
+  const chainId = useChainId();
+
+  const {
+    connectors,
+    connect,
+    isPending: isConnecting,
+    error: connectionError,
+  } = useConnect();
+
+  const { disconnect } = useDisconnect();
+
+  const injectedConnector =
+    connectors.find((connector) => connector.id === "injected") ??
+    connectors[0];
+
+  const isCorrectNetwork = chainId === baseSepolia.id;
+
+  const walletLabel = address
+    ? `${address.slice(0, 6)}...${address.slice(-4)}`
+    : "Not connected";
+
+  const [companyAccess, setCompanyAccess] = useState<CompanyAccess>({
+    status: "disconnected",
+    roles: [],
+    companyName: null,
+    recruiterJobCount: 0,
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+
+    resolveCompanyAccess(address, isConnected, isCorrectNetwork).then(
+      (result) => {
+        if (!cancelled) {
+          setCompanyAccess(result);
+        }
+      }
+    );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [address, isConnected, isCorrectNetwork]);
+
+  const isDemoPreview = process.env.NODE_ENV === "development";
+
+  const canViewDashboard =
+    companyAccess.status === "authorized" || isDemoPreview;
+
+  const availableTabs =
+    companyAccess.status === "authorized"
+      ? getAvailableDashboardTabs(companyAccess.roles)
+      : isDemoPreview
+        ? (["jobs", "requests"] as const)
+        : [];
+
   const [activeTab, setActiveTab] = useState<Tab>("overview");
   const [jobs, setJobs] = useState<Job[]>(initialJobs);
   const [requests, setRequests] =
     useState<VerificationRequest[]>(initialRequests);
+  const [isLoadingData, setIsLoadingData] = useState(true);
 
   const [showCreateJob, setShowCreateJob] = useState(false);
   const [showNewRequest, setShowNewRequest] = useState(false);
   const [selectedRequest, setSelectedRequest] =
     useState<VerificationRequest | null>(null);
+  const [sharingRequest, setSharingRequest] =
+    useState<VerificationRequest | null>(null);
 
   const [jobTitle, setJobTitle] = useState("");
   const [jobDescription, setJobDescription] = useState("");
-  const [selectedClaims, setSelectedClaims] = useState<string[]>([
-    "degree_cs",
-    "gpa_gte_7",
-  ]);
+  const [selectedClaims, setSelectedClaims] =
+    useState<ClaimKey[]>(["degree_cs", "gpa_gte_7"]);
 
   const [selectedJob, setSelectedJob] = useState("1");
-  const [requestedClaims, setRequestedClaims] = useState<string[]>([
-    "degree_cs",
-    "gpa_gte_7",
-  ]);
+  const [requestedClaims, setRequestedClaims] =
+    useState<RequestedItem[]>(["degree_cs", "gpa_gte_7"]);
+  const [requestExpiry, setRequestExpiry] = useState<
+    "15m" | "1h" | "24h"
+  >("1h");
 
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadDashboardData() {
+      setIsLoadingData(true);
+
+      try {
+        const [loadedJobs, loadedRequests] = await Promise.all([
+          demoCompanyRepository.getJobs(),
+          demoCompanyRepository.getRequests(),
+        ]);
+
+        if (!cancelled) {
+          setJobs(loadedJobs);
+          setRequests(loadedRequests);
+        }
+      } catch (error) {
+        console.error("Failed to load company dashboard data:", error);
+        if (!cancelled) {
+          setError("Unable to load dashboard data.");
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingData(false);
+        }
+      }
+    }
+
+    void loadDashboardData();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const totalRecruiters = jobs.reduce(
     (total, job) => total + job.recruiters,
@@ -138,18 +198,18 @@ export default function CompanyPage() {
     [requests, search]
   );
 
-  const getClaimLabel = (key: string) =>
-    claimOptions.find((claim) => claim.key === key)?.label ?? key;
+  const getClaimLabel = (key: RequestedItem) =>
+    requestedItemOptions.find((claim) => claim.key === key)?.label ?? key;
 
   const notify = (message: string) => {
     setToast(message);
     window.setTimeout(() => setToast(""), 3000);
   };
 
-  const toggleClaim = (
-    key: string,
-    current: string[],
-    setter: (value: string[]) => void
+  const toggleClaim = <T extends string>(
+    key: T,
+    current: T[],
+    setter: (value: T[]) => void
   ) => {
     setter(
       current.includes(key)
@@ -158,7 +218,16 @@ export default function CompanyPage() {
     );
   };
 
-  const createJob = (e: React.FormEvent<HTMLFormElement>) => {
+  const navigationItems = [
+    ...(availableTabs.includes("jobs")
+      ? [{ id: "jobs", icon: "▤", label: "Job policies" }]
+      : []),
+    ...(availableTabs.includes("requests")
+      ? [{ id: "requests", icon: "⇄", label: "Verification requests" }]
+      : []),
+  ];
+
+  const createJob = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setError("");
 
@@ -177,27 +246,33 @@ export default function CompanyPage() {
       return;
     }
 
-    const job: Job = {
-      id: Date.now(),
-      title: jobTitle.trim(),
-      description: jobDescription.trim(),
-      version: 1,
-      locked: true,
-      recruiters: 0,
-      claims: selectedClaims,
-    };
+    try {
+      const job = await demoCompanyRepository.createJob({
+        title: jobTitle.trim(),
+        description: jobDescription.trim(),
+        version: 1,
+        locked: true,
+        recruiters: 0,
+        claims: selectedClaims,
+      });
 
-    setJobs((previous) => [job, ...previous]);
-    setShowCreateJob(false);
-    setJobTitle("");
-    setJobDescription("");
-    setSelectedClaims(["degree_cs", "gpa_gte_7"]);
-    setActiveTab("jobs");
-    notify("Job policy preview created.");
+      setJobs((previous) => [job, ...previous]);
+      setShowCreateJob(false);
+      setJobTitle("");
+      setJobDescription("");
+      setSelectedClaims(["degree_cs", "gpa_gte_7"]);
+      setActiveTab("jobs");
+
+      notify("Job policy preview created.");
+    } catch (error) {
+      console.error("Failed to create job:", error);
+      setError("Unable to create job.");
+    }
   };
 
-  const createRequest = (e: React.FormEvent<HTMLFormElement>) => {
+  const createRequest = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    setError("");
 
     if (requestedClaims.length === 0) {
       setError("Select at least one requested item.");
@@ -206,23 +281,40 @@ export default function CompanyPage() {
 
     const job = jobs.find((item) => item.id === Number(selectedJob));
 
-    if (!job) return;
+    if (!job) {
+      setError("Please select a valid job.");
+      return;
+    }
 
-    const request: VerificationRequest = {
-      id: `REQ-${Date.now().toString().slice(-8)}`,
-      candidate: "New candidate",
-      job: job.title,
-      requested: requestedClaims,
-      status: "Waiting",
-      created: new Date().toLocaleDateString("en-GB"),
+    const expiryDurations = {
+      "15m": 15 * 60 * 1000,
+      "1h": 60 * 60 * 1000,
+      "24h": 24 * 60 * 60 * 1000,
     };
 
-    setRequests((previous) => [request, ...previous]);
-    setShowNewRequest(false);
-    setError("");
-    setRequestedClaims(["degree_cs", "gpa_gte_7"]);
-    setActiveTab("requests");
-    notify("Verification request preview created.");
+    const expiresAt = new Date(
+      Date.now() + expiryDurations[requestExpiry]
+    ).toISOString();
+
+    try {
+      const request = await demoCompanyRepository.createRequest({
+        candidate: "New candidate",
+        job: job.title,
+        requested: requestedClaims,
+        status: "Waiting",
+        created: new Date().toLocaleDateString("en-GB"),
+        expiresAt,
+      });
+
+      setRequests((previous) => [request, ...previous]);
+      setShowNewRequest(false);
+      setError("");
+
+      notify("Verification request preview created.");
+    } catch (error) {
+      console.error("Failed to create request:", error);
+      setError("Unable to create verification request.");
+    }
   };
 
   const statusClass = (status: string) => {
@@ -238,10 +330,69 @@ export default function CompanyPage() {
     }
   };
 
+  const selectedRequestJob = jobs.find(
+    (job) => job.id === Number(selectedJob)
+  );
+
+  const outOfPolicyClaims = requestedClaims.filter(
+    (claim) =>
+      !selectedRequestJob?.claims.includes(
+        claim as ClaimKey
+      )
+  );
+
   return (
     <main className="company-dashboard">
-      {/* SIDEBAR */}
-      <aside className="company-sidebar">
+      {!canViewDashboard ? (
+        <div className="company-access-pending">
+          <div className="company-access-icon">🔒</div>
+
+          <h2>
+            {companyAccess.status === "disconnected"
+              ? "Connect your wallet"
+              : companyAccess.status === "wrong_network"
+                ? "Unsupported network"
+                : "Authorization pending"}
+          </h2>
+
+          <p>
+            {companyAccess.status === "disconnected"
+              ? "Connect your wallet to check your company or recruiter permissions."
+              : companyAccess.status === "wrong_network"
+                ? "Switch to Base Sepolia to continue."
+                : "Your wallet is connected, but company or recruiter permissions have not yet been verified."}
+          </p>
+
+          {companyAccess.status === "disconnected" && (
+            <button
+              type="button"
+              disabled={isConnecting || !injectedConnector}
+              onClick={() => {
+                if (injectedConnector) {
+                  connect({ connector: injectedConnector });
+                }
+              }}
+              className="company-wallet-action"
+            >
+              {isConnecting ? "Connecting..." : "Connect wallet"}
+            </button>
+          )}
+
+          {connectionError && (
+            <div className="company-error">{connectionError.message}</div>
+          )}
+
+          {companyAccess.status === "pending" && (
+            <span>
+              Role verification will be available when the backend integration
+              is ready.
+            </span>
+          )}
+        </div>
+      ) : (
+        <>
+          {/* SIDEBAR */}
+          <aside className="company-sidebar">
         <a href="/" className="company-brand">
           <span className="company-brand-icon">◇</span>
           ProofPair
@@ -249,11 +400,7 @@ export default function CompanyPage() {
 
         <div className="company-side-label">WORKSPACE</div>
 
-        {[
-          { id: "overview", icon: "◫", label: "Overview" },
-          { id: "jobs", icon: "▤", label: "Job policies" },
-          { id: "requests", icon: "⇄", label: "Verification requests" },
-        ].map((item) => (
+        {navigationItems.map((item) => (
           <button
             key={item.id}
             className={`company-side-link ${
@@ -287,16 +434,20 @@ export default function CompanyPage() {
             </span>
           </div>
 
-          <div className="company-profile">
-            <div className="company-avatar">N</div>
-            <div>
-              <strong>Nova Technologies</strong>
-              <p>Company workspace</p>
+            <div className="company-profile">
+              <div className="company-avatar">N</div>
+              <div>
+                <strong>
+                  {companyAccess.status === "authorized"
+                    ? companyAccess.companyName
+                    : "Unverified workspace"}
+                </strong>
+                <p>Company workspace</p>
+              </div>
+              <span className="company-menu">•••</span>
             </div>
-            <span className="company-menu">•••</span>
           </div>
-        </div>
-      </aside>
+          </aside>
 
       {/* MAIN */}
       <div className="company-main">
@@ -312,12 +463,46 @@ export default function CompanyPage() {
               <span /> Testnet demo · Base Sepolia
             </span>
             <div className="company-wallet">
-              <span /> Demo preview · Wallet integration pending
+              {isConnected ? (
+                <>
+                  <span className="company-wallet-indicator" />
+                  <span>{walletLabel}</span>
+
+                  <button
+                    type="button"
+                    onClick={() => disconnect()}
+                    className="company-wallet-action"
+                  >
+                    Disconnect
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isConnecting || !injectedConnector}
+                  onClick={() => {
+                    if (injectedConnector) {
+                      connect({ connector: injectedConnector });
+                    }
+                  }}
+                  className="company-wallet-action"
+                >
+                  {isConnecting ? "Connecting..." : "Connect wallet"}
+                </button>
+              )}
             </div>
+            {isConnected && !isCorrectNetwork && (
+              <div className="company-error">
+                Please switch your wallet to Base Sepolia.
+              </div>
+            )}
+            {connectionError && (
+              <div className="company-error">{connectionError.message}</div>
+            )}
           </div>
         </header>
 
-        <div className="company-content">
+        <div className="company-content" aria-busy={isLoadingData}>
           {/* PAGE HEADING */}
           <section className="company-heading">
             <div>
@@ -331,8 +516,32 @@ export default function CompanyPage() {
 
             <div className="company-issuer-badge">
               <span />
-              Company status
-              <strong>Demo preview</strong>
+              {companyAccess.status === "authorized" ? (
+                <>
+                  {companyAccess.companyName}
+                  <strong>Authorized</strong>
+                </>
+              ) : isDemoPreview ? (
+                <>
+                  Demo workspace
+                  <strong>Preview mode — not authorized</strong>
+                </>
+              ) : companyAccess.status === "pending" ? (
+                <>
+                  Wallet authorization
+                  <strong>Verification pending</strong>
+                </>
+              ) : companyAccess.status === "wrong_network" ? (
+                <>
+                  Network status
+                  <strong>Wrong network</strong>
+                </>
+              ) : (
+                <>
+                  Wallet status
+                  <strong>Not connected</strong>
+                </>
+              )}
             </div>
           </section>
 
@@ -572,11 +781,9 @@ export default function CompanyPage() {
                         <span /> Immutable policy · v{job.version}
                       </span>
                       <button
-                        onClick={() =>
-                          notify(
-                            "Job detail page will be connected during integration."
-                          )
-                        }
+                        onClick={() => {
+                          window.location.href = `/company/jobs/${job.id}`;
+                        }}
                       >
                         Open job →
                       </button>
@@ -622,6 +829,7 @@ export default function CompanyPage() {
                       <th>JOB</th>
                       <th>REQUESTED CLAIMS</th>
                       <th>CREATED</th>
+                      <th>EXPIRES</th>
                       <th>STATUS</th>
                       <th>ACTION</th>
                     </tr>
@@ -642,6 +850,12 @@ export default function CompanyPage() {
                           </span>
                         </td>
                         <td>{request.created}</td>
+                        <td>
+                          <p>
+                            Expires:{" "}
+                            {new Date(request.expiresAt).toLocaleString()}
+                          </p>
+                        </td>
                         <td>
                           <span
                             className={`company-status ${statusClass(
@@ -666,6 +880,12 @@ export default function CompanyPage() {
                                 : "Closed"}
                             </span>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => setSharingRequest(request)}
+                          >
+                            Share request
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -745,7 +965,7 @@ export default function CompanyPage() {
                 </div>
 
                 <div className="company-checkbox-list">
-                  {claimOptions.slice(0, 5).map((claim) => (
+                  {policyClaimOptions.map((claim) => (
                     <label className="company-checkbox" key={claim.key}>
                       <input
                         type="checkbox"
@@ -826,17 +1046,34 @@ export default function CompanyPage() {
             </div>
 
             <form onSubmit={createRequest}>
-              <label className="company-field">
-                Select job <span>*</span>
+              <label className="company-form-label company-field">
+                Select job
                 <select
                   value={selectedJob}
                   onChange={(e) => setSelectedJob(e.target.value)}
+                  required
                 >
                   {jobs.map((job) => (
-                    <option value={job.id} key={job.id}>
+                    <option key={job.id} value={String(job.id)}>
                       {job.title}
                     </option>
                   ))}
+                </select>
+              </label>
+
+              <label className="company-form-label company-field">
+                Request expiry
+                <select
+                  value={requestExpiry}
+                  onChange={(event) =>
+                    setRequestExpiry(
+                      event.target.value as "15m" | "1h" | "24h"
+                    )
+                  }
+                >
+                  <option value="15m">15 minutes</option>
+                  <option value="1h">1 hour</option>
+                  <option value="24h">24 hours</option>
                 </select>
               </label>
 
@@ -847,11 +1084,17 @@ export default function CompanyPage() {
                 </div>
 
                 <div className="company-checkbox-list">
-                  {claimOptions.map((claim) => {
+                  {requestedItemOptions.map((claim) => {
                     const job = jobs.find(
                       (item) => item.id === Number(selectedJob)
                     );
-                    const outside = !job?.claims.includes(claim.key);
+                    const outside =
+                      !job ||
+                      !policyClaimOptions.some(
+                        (policyClaim) =>
+                          policyClaim.key === claim.key &&
+                          job.claims.includes(policyClaim.key)
+                      );
 
                     return (
                       <label
@@ -880,6 +1123,27 @@ export default function CompanyPage() {
                   })}
                 </div>
               </div>
+
+              {outOfPolicyClaims.length > 0 && (
+                <div className="company-policy-warning" role="alert">
+                  <strong>Outside job policy</strong>
+
+                  <p>
+                    The following requested items are not included in this
+                    job&apos;s allowed claims:
+                  </p>
+
+                  <ul>
+                    {outOfPolicyClaims.map((claim) => (
+                      <li key={claim}>{getClaimLabel(claim)}</li>
+                    ))}
+                  </ul>
+
+                  <p>
+                    These items may be blocked by the policy firewall.
+                  </p>
+                </div>
+              )}
 
               <div className="company-warning">
                 <span>!</span>
@@ -913,6 +1177,37 @@ export default function CompanyPage() {
                 wallet signature.
               </p>
             </form>
+          </div>
+        </div>
+      )}
+
+      {sharingRequest && (
+        <div className="company-modal-overlay company-modal-backdrop">
+          <div
+            className="company-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="share-request-title"
+          >
+            <h2 id="share-request-title">Share verification request</h2>
+
+            <p>{sharingRequest.id}</p>
+
+            <QRCodeSVG
+              value={`${window.location.origin}/student/request/${sharingRequest.id}`}
+              size={220}
+              level="H"
+              includeMargin
+            />
+
+            <p>Candidate can scan this QR code to open the request.</p>
+
+            <button
+              type="button"
+              onClick={() => setSharingRequest(null)}
+            >
+              Close
+            </button>
           </div>
         </div>
       )}
@@ -990,6 +1285,8 @@ export default function CompanyPage() {
         <div className="company-toast">
           <span>✓</span> {toast}
         </div>
+      )}
+        </>
       )}
     </main>
   );
