@@ -234,6 +234,13 @@ export default function StudentHistoryPage() {
                             ))}
                           </div>
 
+                          {!!receipt.notProvenClaims?.length && (
+                            <p className="student-history-request-id">
+                              Requested but not proven:{" "}
+                              {receipt.notProvenClaims.map(getClaimLabel).join(", ")}
+                            </p>
+                          )}
+
                           <p className="student-history-request-id">
                             Request: {receipt.requestId}
                           </p>

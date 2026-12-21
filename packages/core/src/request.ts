@@ -47,8 +47,11 @@ export async function checkRecruiter(
   if (!(await signatureOk(request))) return { status: "unverified", reason: "bad_signature" };
   if (request.expiresAt <= nowSeconds()) return { status: "unverified", reason: "expired" };
 
-  const policy = await chain.getPolicy(request.jobId, request.policyVersion);
-  if (!policy) return { status: "unverified", reason: "unknown_job" };
+  const [policy, latest] = await Promise.all([
+    chain.getPolicy(request.jobId, request.policyVersion),
+    chain.getPolicy(request.jobId),
+  ]);
+  if (!policy || !latest) return { status: "unverified", reason: "unknown_job" };
 
   const [company, authorized] = await Promise.all([
     chain.getIssuerStatus(policy.company),
@@ -56,6 +59,8 @@ export async function checkRecruiter(
   ]);
   if (!company.registered) return { status: "unverified", reason: "unknown_company" };
   if (!authorized) return { status: "unverified", reason: "not_authorized" };
+  // Otherwise a recruiter could keep asking under an older, looser policy.
+  if (policy.version !== latest.version) return { status: "unverified", reason: "outdated_policy" };
   return { status: "verified", companyName: company.name, policy };
 }
 

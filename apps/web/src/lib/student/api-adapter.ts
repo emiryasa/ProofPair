@@ -31,6 +31,7 @@ export const studentApi: StudentApi = {
         company: receipt.company as Address,
         jobId: BigInt(receipt.jobId ?? 0),
         claims: receipt.sharedClaims,
+        notProven: receipt.notProvenClaims,
         at: Math.floor(receipt.sharedAt / 1000),
       }));
     const warning = checkCumulativeDisclosure(history, company as Address, claims);

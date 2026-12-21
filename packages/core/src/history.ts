@@ -11,19 +11,24 @@ export function checkCumulativeDisclosure(
   company: Address,
   newClaims: ClaimKey[],
 ): PrivacyWarning | null {
-  const shared = new Set(history.filter((r) => isAddressEqual(r.company, company)).flatMap((r) => r.claims));
+  const records = history.filter((r) => isAddressEqual(r.company, company));
+  const shared = new Set(records.flatMap((r) => r.claims));
+  const notProven = new Set(records.flatMap((r) => r.notProven ?? []));
   const previouslyShared = [...shared];
-  // GPA >= 8 already implies GPA >= 7.
+  // GPA >= 8 implies GPA >= 7, and failing GPA >= 7 implies failing GPA >= 8.
   if (shared.has("gpa_gte_8")) shared.add("gpa_gte_7");
+  if (notProven.has("gpa_gte_7")) notProven.add("gpa_gte_8");
 
-  const added = newClaims.filter((claim) => !shared.has(claim));
-  if (previouslyShared.length === 0 || added.length === 0) return null;
+  const added = newClaims.filter((claim) => !shared.has(claim) && !notProven.has(claim));
+  if (records.every((r) => r.claims.length === 0) || added.length === 0) return null;
 
-  if (added.includes("gpa_gte_8") && shared.has("gpa_gte_7")) {
+  const narrowsFromBelow = added.includes("gpa_gte_8") && shared.has("gpa_gte_7");
+  const narrowsFromAbove = added.includes("gpa_gte_7") && notProven.has("gpa_gte_8");
+  if (narrowsFromBelow || narrowsFromAbove) {
+    const known = narrowsFromBelow ? "You already shared GPA ≥ 7.0 with" : "You already left GPA ≥ 8.0 unproven for";
     return {
       kind: "narrows_range",
-      message:
-        "You already shared GPA ≥ 7.0 with this company. Combining answers may reveal a narrower range of your GPA.",
+      message: `${known} this company. Combining answers may reveal a narrower range of your GPA.`,
       previouslyShared,
     };
   }

@@ -53,7 +53,7 @@ export interface VerificationRequest {
 
 export type RecruiterCheckResult =
   | { status: "verified"; companyName: string; policy: JobPolicyView }
-  | { status: "unverified"; reason: "unknown_job" | "unknown_company" | "not_authorized" | "expired" | "bad_signature" };
+  | { status: "unverified"; reason: "unknown_job" | "unknown_company" | "not_authorized" | "outdated_policy" | "expired" | "bad_signature" };
 
 export type FirewallDecision =
   | { decision: "allowed"; claims: ClaimKey[] }
@@ -65,6 +65,8 @@ export interface DisclosureRecord {
   company: Address;
   jobId: bigint;
   claims: ClaimKey[];
+  /** Asked for but missing from the proof, which the company can see too. */
+  notProven?: ClaimKey[];
   at: number;
 }
 

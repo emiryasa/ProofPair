@@ -41,6 +41,8 @@ export interface PrivacyReceipt {
   jobTitle: string;
   /** Empty when the student declined. */
   sharedClaims: ClaimKey[];
+  /** Asked for but not proven. The company sees these as missing. */
+  notProvenClaims?: ClaimKey[];
   /** Milliseconds, like Date.now(). */
   sharedAt: number;
   /** The company's wallet, used by the Privacy History check. */

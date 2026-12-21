@@ -245,6 +245,7 @@ Errors: "This link expired or was already used."
 - Unverified: large red card "✗ Unverified recruiter. Do not share anything." Reason text by code:
   - `unknown_company`: "This company is not registered."
   - `not_authorized`: "This person is not authorized by the company for this job."
+  - `outdated_policy`: "This request uses an old version of the job policy. Ask the recruiter to send a new one."
   - `expired`: "This request has expired."
   - `bad_signature`: "The request signature is invalid."
   Only button: **Close**. There is no way to continue.

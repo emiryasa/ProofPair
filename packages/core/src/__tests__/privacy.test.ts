@@ -62,6 +62,15 @@ describe("privacy history", () => {
     expect(kind(["gpa_gte_7"], ["gpa_gte_8"], other)).toBeUndefined();
   });
 
+  it("remembers what the student could not prove", () => {
+    const history = [{ company: nova, jobId: 1n, claims: ["degree_cs"], notProven: ["gpa_gte_8"], at: 1 }] as const;
+    const check = (now: ClaimKey[]) =>
+      checkCumulativeDisclosure(history.map((r) => ({ ...r, claims: [...r.claims], notProven: [...r.notProven] })), nova, now);
+    expect(check(["gpa_gte_7"])?.kind).toBe("narrows_range");
+    expect(check(["gpa_gte_7"])?.message).toContain("GPA ≥ 8.0");
+    expect(check(["gpa_gte_8"])).toBeNull();
+  });
+
   it("stays quiet when the company learns nothing new", () => {
     expect(kind(["degree_cs", "gpa_gte_7"], ["gpa_gte_7"])).toBeUndefined();
     expect(kind(["gpa_gte_8"], ["gpa_gte_7"])).toBeUndefined();

@@ -9,6 +9,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { CHAIN_ID, type ClaimKey, type RequestedItem } from "@proofpair/core";
 import type { Hex } from "viem";
 import {
+  chain,
   createJob as createJobOnchain,
   getAnswer,
   shareRequest,
@@ -265,6 +266,12 @@ export default function CompanyPage() {
     if (!address || !job) return setError("Please select a valid job.");
 
     run("Confirm in wallet…", async () => {
+      // Students reject requests signed under an old policy version.
+      const latest = await chain().getPolicy(job.jobId);
+      if (latest?.version !== job.version) {
+        await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+        throw new Error("The job policy has changed. Review the new version and try again.");
+      }
       const request = await signRequest(address, {
         jobId: job.jobId,
         policyVersion: job.version,

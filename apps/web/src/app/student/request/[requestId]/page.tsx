@@ -41,6 +41,8 @@ const reasonMessages: Record<
   unknown_company: "This company is not registered.",
   not_authorized:
     "This person is not authorized by the company for this job.",
+  outdated_policy:
+    "This request uses an old version of the job policy. Ask the recruiter to send a new one.",
   expired: "This request has expired.",
   bad_signature: "The request signature is invalid.",
 };
@@ -215,7 +217,7 @@ export default function StudentRequestPage() {
         );
       }
 
-      const newReceipt = makeReceipt(selectedClaims);
+      const newReceipt = makeReceipt(selectedClaims, notProvable);
       setReceipt(newReceipt);
       setCurrentStep("done");
 
@@ -240,7 +242,7 @@ export default function StudentRequestPage() {
     }
   };
 
-  function makeReceipt(sharedClaims: ClaimKey[]): PrivacyReceipt {
+  function makeReceipt(sharedClaims: ClaimKey[], notProvenClaims: ClaimKey[] = []): PrivacyReceipt {
     const policy = checkResult?.status === "verified" ? checkResult.policy : undefined;
     return {
       id: `${params.requestId}-${Date.now()}`,
@@ -248,6 +250,7 @@ export default function StudentRequestPage() {
       companyName: checkResult?.status === "verified" ? checkResult.companyName : "Unknown company",
       jobTitle: policy?.title ?? "Unknown job",
       sharedClaims,
+      notProvenClaims,
       sharedAt: Date.now(),
       company: policy?.company,
       jobId: policy?.jobId.toString(),
@@ -486,7 +489,8 @@ export default function StudentRequestPage() {
                         <strong>Partial proof</strong>
                         <p>
                           Your credential cannot prove:{" "}
-                          {notProvable.map(getClaimLabel).join(", ")}
+                          {notProvable.map(getClaimLabel).join(", ")}. The company
+                          will see that these were requested but not proven.
                         </p>
                       </div>
                     </div>

@@ -50,6 +50,11 @@ describe("verification request", () => {
     for (const change of changes) expect(await reason({ ...request, ...change })).toBe("bad_signature");
   });
 
+  it("rejects a request signed under an older policy version", async () => {
+    const versioned = { ...chain, getPolicy: async (_: bigint, version = 2) => ({ ...policy, version }) };
+    expect(await reason(await create(), versioned)).toBe("outdated_policy");
+  });
+
   it("explains why a recruiter is unverified", async () => {
     expect(await reason(await create(recruiter, 1))).toBe("expired");
     expect(await reason(await create(privateKeyToAccount(generatePrivateKey())))).toBe("not_authorized");
