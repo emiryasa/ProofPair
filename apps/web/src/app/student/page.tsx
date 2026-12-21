@@ -1,6 +1,7 @@
 
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -54,7 +55,10 @@ const claimOptions = [
   { key: "home_address", label: "Home address", sensitive: true },
 ];
 
-/** Requests reach the student as a link; the dashboard lists the ones already answered. */
+/** Requests reach the student as a link, so there is no inbox; the dashboard lists the answered ones. */
+const requests: Request[] = [];
+
+/** Turns a Privacy History receipt into a row of the request lists. */
 function receiptToRequest(receipt: PrivacyReceipt): Request {
   return {
     id: receipt.requestId,
@@ -82,11 +86,8 @@ export default function StudentPage() {
   const [credentials, setCredentials] = useState<CredentialView[]>([]);
   const [credentialsLoading, setCredentialsLoading] = useState(true);
   const [credentialError, setCredentialError] = useState("");
-  const requests: Request[] = [];
   const [history, setHistory] = useState<Request[]>([]);
   const [search, setSearch] = useState("");
-  const [showSensitive, setShowSensitive] = useState(false);
-  const [showAllClaims, setShowAllClaims] = useState(false);
   const [toast, setToast] = useState("");
 
   const [walletReady, setWalletReady] = useState<boolean | null>(null);
@@ -316,7 +317,7 @@ export default function StudentPage() {
           .toLowerCase()
           .includes(search.toLowerCase())
       ),
-    [requests, search]
+    [search]
   );
 
   const filteredHistory = useMemo(
@@ -360,10 +361,10 @@ export default function StudentPage() {
 
       {/* SIDEBAR */}
       <aside className="student-sidebar">
-        <a href="/" className="student-brand">
+        <Link href="/" className="student-brand">
           <span className="student-brand-icon">◇</span>
           ProofPair
-        </a>
+        </Link>
 
         <div className="student-side-label">STUDENT WORKSPACE</div>
 

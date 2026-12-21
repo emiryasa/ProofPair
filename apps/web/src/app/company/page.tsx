@@ -1,6 +1,7 @@
 
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useConnect, useConnection, useConnectors, useDisconnect, useSwitchChain } from "wagmi";
@@ -367,10 +368,10 @@ export default function CompanyPage() {
         <>
           {/* SIDEBAR */}
           <aside className="company-sidebar">
-        <a href="/" className="company-brand">
+        <Link href="/" className="company-brand">
           <span className="company-brand-icon">◇</span>
           ProofPair
-        </a>
+        </Link>
 
         <div className="company-side-label">WORKSPACE</div>
 

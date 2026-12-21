@@ -7,7 +7,6 @@ import type {
   FirewallDecision,
   PrivacyWarning,
   DisclosureProof,
-  DisclosureRecord,
 } from "@proofpair/core";
 
 // Local signing key stored in the browser's IndexedDB.

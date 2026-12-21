@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { CHAIN_ID, deriveClaims, type ClaimKey, type Credential } from "@proofpair/core";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -439,7 +440,7 @@ export default function UniversityPage() {
           {connectError && (
             <div className="uni-form-error" role="alert">{errorMessage(connectError)}</div>
           )}
-          <a className="uni-wallet-back-link" href="/">← Back to ProofPair</a>
+          <Link className="uni-wallet-back-link" href="/">← Back to ProofPair</Link>
         </section>
       </main>
     );
@@ -474,7 +475,7 @@ export default function UniversityPage() {
           <button className="uni-connect-wallet-button uni-connect-wallet-secondary" onClick={handleDisconnect}>
             Disconnect wallet
           </button>
-          <a className="uni-wallet-back-link" href="/">← Back to ProofPair</a>
+          <Link className="uni-wallet-back-link" href="/">← Back to ProofPair</Link>
         </section>
       </main>
     );
@@ -484,10 +485,10 @@ export default function UniversityPage() {
     <main className="uni-dashboard uni-university">
       {/* Sidebar */}
       <aside className="uni-sidebar">
-        <a href="/" className="uni-brand">
+        <Link href="/" className="uni-brand">
           <span className="uni-brand-icon">◇</span>
           ProofPair
-        </a>
+        </Link>
 
         <div className="uni-side-label">WORKSPACE</div>
 
