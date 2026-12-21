@@ -17,6 +17,7 @@
     "@safe-global/safe-apps-provider": "~0.18.6",
     "@safe-global/safe-apps-sdk": "^9.1.0",
     "@tanstack/react-query": "^5.108.7",
+    "@zxing/browser": "^0.2.1",
     "idb-keyval": "^6.3.0",
     "lucide-react": "^1.94.0",
     "next": "15.5.31",
