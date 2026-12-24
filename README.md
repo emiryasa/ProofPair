@@ -103,4 +103,4 @@ Contracts, core library, relay and all screens work together. The contracts are 
 | JobPolicy | [`0x4653750cADA4a2Ea1DF5dAf5779294c942B66Cad`](https://sepolia.basescan.org/address/0x4653750cADA4a2Ea1DF5dAf5779294c942B66Cad) |
 | CredentialRegistry | [`0xF311701F5D1094B5896d60F39d9cA9987DdA92A4`](https://sepolia.basescan.org/address/0xF311701F5D1094B5896d60F39d9cA9987DdA92A4) |
 
-The web app itself is not deployed yet.
+Live demo: https://proofpair-delta.vercel.app
