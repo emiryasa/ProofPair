@@ -567,7 +567,7 @@ export default function CompanyPage() {
             </div>
 
             <div className="company-actions">
-              {activeTab !== "requests" && (
+              {isCompany && activeTab !== "requests" && (
                 <button
                   className="company-primary-button"
                   onClick={() => {

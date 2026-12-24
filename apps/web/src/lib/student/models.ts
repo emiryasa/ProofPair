@@ -51,6 +51,17 @@ export interface PrivacyReceipt {
   transactionId?: string;
 }
 
+// A verified request the student opened but has not answered yet.
+export interface PendingRequest {
+  id: string;
+  companyName: string;
+  jobTitle: string;
+  requested: RequestedItem[];
+  /** Milliseconds, like Date.now(). */
+  openedAt: number;
+  expiresAt: number;
+}
+
 // Data returned by the privacy firewall for display.
 export interface StudentFirewallResult {
   decision: FirewallDecision;
@@ -81,6 +92,7 @@ export const STUDENT_STORAGE_KEYS = {
   walletKey: "pp.student.key",
   credentials: "pp.student.credentials",
   history: "pp.student.history",
+  pending: "pp.student.pending",
 } as const;
 
 // Result of saving a credential.

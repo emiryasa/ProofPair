@@ -1,10 +1,11 @@
-import { get, set, del } from "idb-keyval";
+import { get, set, del, update } from "idb-keyval";
 
 import {
   STUDENT_STORAGE_KEYS,
   type StudentWalletKey,
   type StoredCredential,
   type PrivacyReceipt,
+  type PendingRequest,
 } from "./models";
 
 // Check whether the student has completed wallet setup.
@@ -72,6 +73,22 @@ export async function getStudentHistory(): Promise<PrivacyReceipt[]> {
   );
 }
 
+// Remember an opened request, unless it was already answered.
+export async function savePendingRequest(request: PendingRequest): Promise<void> {
+  const answered = (await getStudentHistory()).some((receipt) => receipt.requestId === request.id);
+  if (answered) return;
+  await update<PendingRequest[]>(STUDENT_STORAGE_KEYS.pending, (saved = []) => [
+    request,
+    ...saved.filter((item) => item.id !== request.id),
+  ]);
+}
+
+// Opened requests that can still be answered.
+export async function getPendingRequests(): Promise<PendingRequest[]> {
+  const saved = (await get<PendingRequest[]>(STUDENT_STORAGE_KEYS.pending)) ?? [];
+  return saved.filter((request) => request.expiresAt > Date.now());
+}
+
 // Save a privacy receipt after successful proof submission.
 export async function saveStudentReceipt(
   receipt: PrivacyReceipt
@@ -82,6 +99,9 @@ export async function saveStudentReceipt(
     receipt,
     ...history.filter((item) => item.id !== receipt.id),
   ]);
+  await update<PendingRequest[]>(STUDENT_STORAGE_KEYS.pending, (saved = []) =>
+    saved.filter((request) => request.id !== receipt.requestId && request.expiresAt > Date.now())
+  );
 }
 
 // Clear local privacy history.

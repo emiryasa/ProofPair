@@ -15,6 +15,7 @@ import { errorMessage } from "@/lib/format";
 
 import {
   getStudentCredentials,
+  savePendingRequest,
   saveStudentReceipt,
 } from "@/lib/student/storage";
 import type {
@@ -125,6 +126,18 @@ export default function StudentRequestPage() {
       const result = await studentApi.checkRecruiter(request.request);
 
       setCheckResult(result);
+
+      if (result.status === "verified") {
+        // Lets the student come back to it from the dashboard. The check above does not depend on it.
+        await savePendingRequest({
+          id: request.id,
+          companyName: result.companyName,
+          jobTitle: result.policy.title,
+          requested: request.request.requested,
+          openedAt: Date.now(),
+          expiresAt: request.request.expiresAt * 1000,
+        }).catch(() => {});
+      }
     } catch (err) {
       setError(`Recruiter verification failed: ${errorMessage(err)}`);
     } finally {
@@ -318,7 +331,7 @@ export default function StudentRequestPage() {
             )}
 
             {!loading && checkResult?.status === "verified" && (
-              <div className="student-consent-warning">
+              <div className="student-consent-warning verified">
                 <span>✓</span>
                 <div>
                   <strong>Verified recruiter</strong>

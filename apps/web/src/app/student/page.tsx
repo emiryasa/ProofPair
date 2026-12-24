@@ -10,11 +10,12 @@ import {
 } from "@/lib/student/wallet";
 import {
   getStudentCredentials,
+  getPendingRequests,
   getStudentHistory,
   saveStudentCredential,
 } from "@/lib/student/storage";
 import { checkCredential, studentApi } from "@/lib/student/api-adapter";
-import type { PrivacyReceipt, StoredCredential } from "@/lib/student/models";
+import type { PendingRequest, PrivacyReceipt, StoredCredential } from "@/lib/student/models";
 import { parseCredential } from "@/lib/api";
 import { itemLabel } from "@/lib/claims";
 import QrScanner from "@/lib/student/components/QrScanner";
@@ -55,8 +56,22 @@ const claimOptions = [
   { key: "home_address", label: "Home address", sensitive: true },
 ];
 
-/** Requests reach the student as a link, so there is no inbox; the dashboard lists the answered ones. */
-const requests: Request[] = [];
+/** Requests reach the student as a link, so only the ones opened in this browser are listed. */
+function pendingToRequest(pending: PendingRequest): Request {
+  return {
+    id: pending.id,
+    company: pending.companyName,
+    recruiter: "Verified",
+    role: pending.jobTitle,
+    date: formatDay(pending.openedAt),
+    claims: pending.requested,
+    status: "Pending",
+    expiresAt: pending.expiresAt,
+  };
+}
+
+const formatDay = (ms: number) =>
+  new Date(ms).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 
 /** Turns a Privacy History receipt into a row of the request lists. */
 function receiptToRequest(receipt: PrivacyReceipt): Request {
@@ -65,7 +80,7 @@ function receiptToRequest(receipt: PrivacyReceipt): Request {
     company: receipt.companyName,
     recruiter: "Verified recruiter",
     role: receipt.jobTitle,
-    date: new Date(receipt.sharedAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
+    date: formatDay(receipt.sharedAt),
     claims: receipt.sharedClaims,
     status: receipt.sharedClaims.length > 0 ? "Approved" : "Declined",
     expiresAt: receipt.sharedAt,
@@ -87,6 +102,7 @@ export default function StudentPage() {
   const [credentialsLoading, setCredentialsLoading] = useState(true);
   const [credentialError, setCredentialError] = useState("");
   const [history, setHistory] = useState<Request[]>([]);
+  const [requests, setRequests] = useState<Request[]>([]);
   const [search, setSearch] = useState("");
   const [toast, setToast] = useState("");
 
@@ -264,6 +280,7 @@ export default function StudentPage() {
         )
       );
       setHistory((await getStudentHistory()).map(receiptToRequest));
+      setRequests((await getPendingRequests()).map(pendingToRequest));
     } catch {
       setCredentialError("Unable to load credentials from your local wallet.");
     } finally {
@@ -317,7 +334,7 @@ export default function StudentPage() {
           .toLowerCase()
           .includes(search.toLowerCase())
       ),
-    [search]
+    [requests, search]
   );
 
   const filteredHistory = useMemo(
@@ -907,7 +924,7 @@ export default function StudentPage() {
                         <strong>{request.id}</strong>
                       </div>
                       <div>
-                        <span>REQUESTED ON</span>
+                        <span>OPENED ON</span>
                         <strong>{request.date}</strong>
                       </div>
                     </div>

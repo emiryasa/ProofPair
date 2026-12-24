@@ -47,7 +47,7 @@ const roles = [
   },
   {
     title: "Company / Recruiter",
-    description: "Lock job policies and request verifiable proofs.",
+    description: "Lock what a job may ask for, then request proofs.",
     icon: "briefcase" as const,
     href: "/company",
   },
@@ -61,24 +61,24 @@ const roles = [
 
 const features = [
   {
-    title: "Secure & Verifiable",
-    description: "Cryptographically signed proofs",
+    title: "Mutual Verification",
+    description: "Recruiters prove their authority first",
     icon: "shield" as const,
   },
   {
-    title: "Fast & Simple",
-    description: "Verify in seconds",
-    icon: "zap" as const,
+    title: "Job Policy Lock",
+    description: "Every job's data rules are fixed onchain",
+    icon: "lock" as const,
   },
   {
-    title: "Role-Based Access",
-    description: "Tailored for universities, recruiters, and students",
+    title: "Privacy Firewall",
+    description: "Blocks anything the job policy does not allow",
     icon: "layers" as const,
   },
   {
-    title: "Privacy First",
-    description: "Share only what you choose",
-    icon: "lock" as const,
+    title: "Privacy History",
+    description: "Warns when your answers add up to too much",
+    icon: "file" as const,
   },
 ];
 
@@ -86,19 +86,19 @@ const steps = [
   {
     number: "01",
     title: "Issue",
-    description: "University issues a digital proof.",
+    description: "Your university signs your academic facts.",
     icon: "file" as const,
   },
   {
     number: "02",
-    title: "Verify",
-    description: "Recruiter checks the proof instantly.",
+    title: "Check",
+    description: "You check the recruiter and the locked job policy.",
     icon: "shield" as const,
   },
   {
     number: "03",
-    title: "Share",
-    description: "Student shares only necessary details.",
+    title: "Prove",
+    description: "You share only the facts the policy allows.",
     icon: "share" as const,
   },
 ];
@@ -148,8 +148,8 @@ export default function Home() {
           </h1>
 
           <p className="hero-description">
-            A secure, privacy-first platform to verify student, recruiter,
-            and university credentials. Issue, check, and revoke proofs with trust.
+            Employers prove their authority before candidates prove their eligibility.
+            Each job&apos;s data rules are locked onchain, so anything extra is blocked.
           </p>
 
           <div className="hero-buttons">
@@ -164,9 +164,9 @@ export default function Home() {
           </div>
 
           <div className="hero-points">
-            <span><Icon name="check" /> Tamper-proof proofs</span>
-            <span><Icon name="check" /> Role-based access</span>
-            <span><Icon name="check" /> Privacy-first</span>
+            <span><Icon name="check" /> Verified recruiters</span>
+            <span><Icon name="check" /> Locked job policies</span>
+            <span><Icon name="check" /> No personal data onchain</span>
           </div>
         </div>
 
@@ -256,7 +256,7 @@ export default function Home() {
       <section className="features-section section-container" id="features">
         <div className="features-intro">
           <h2>Why ProofPair?</h2>
-          <p>Built for trust, speed, and privacy.</p>
+          <p>Trust goes both ways.</p>
         </div>
 
         <div className="feature-grid">
@@ -277,7 +277,7 @@ export default function Home() {
         <div className="workflow-intro">
           <span className="section-label">SIMPLE WORKFLOW</span>
           <h2>How It Works</h2>
-          <p>A simple, secure flow for everyone.</p>
+          <p>The recruiter is checked before you share anything.</p>
         </div>
 
         <div className="workflow-steps">

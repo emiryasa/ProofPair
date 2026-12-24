@@ -1307,6 +1307,23 @@
   color: #c4b59b;
 }
 
+.student-consent-warning.verified {
+  border-color: #285640;
+  background: rgba(16,185,129,.07);
+}
+
+.student-consent-warning.verified > span {
+  color: #6ee7b7;
+}
+
+.student-consent-warning.verified strong {
+  color: #a7f3d0;
+}
+
+.student-consent-warning.verified p {
+  color: #9ba99f;
+}
+
 .student-consent-warning.decline {
   border-color: #71343c;
   background: rgba(239,68,68,.07);

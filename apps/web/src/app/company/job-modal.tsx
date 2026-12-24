@@ -112,7 +112,7 @@ export function JobModal({
 
           <h3 className="company-check-title">Publish a new version</h3>
           <ClaimCheckboxes items={CLAIM_KEYS} selected={claims} onChange={setClaims} />
-          <p className="company-proof-footer">Earlier requests stay on their own version.</p>
+          <p className="company-proof-footer">Unanswered requests stop working. Recruiters need to send them again.</p>
           <button
             type="button"
             className="company-confirm company-full-button"
