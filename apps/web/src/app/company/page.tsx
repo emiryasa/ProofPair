@@ -949,8 +949,8 @@ export default function CompanyPage() {
                   <strong>Policy locking is permanent</strong>
                   <p>
                     Once published, these requirements cannot be edited.
-                    You can only publish a new version. Earlier applications
-                    remain tied to their original policy.
+                    You can only publish a new version. Unanswered requests
+                    then stop working and must be sent again.
                   </p>
                 </div>
               </div>

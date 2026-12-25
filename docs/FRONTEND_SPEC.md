@@ -169,7 +169,7 @@ Header: company name + `IssuerStatusBadge` or "Authorized recruiter for N jobs".
 | Requirements | checkbox list of `ClaimKey`s with labels | At least 1 |
 
 - Right side preview "Candidates will only ever be asked for:" with chips.
-- Warning box (amber): "After locking, these requirements cannot be changed. You can only publish a new version, and earlier applications stay on the old version."
+- Warning box (amber): "After locking, these requirements cannot be changed. You can only publish a new version. Unanswered requests then stop working and must be sent again."
 - Button: **Lock policy & publish** → `TxButton` → `api.createJob(...)` → redirect to the job detail page.
 
 ### 4.3 Job detail `/company/jobs/[jobId]`
